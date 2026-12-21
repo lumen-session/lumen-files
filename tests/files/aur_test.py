@@ -2,6 +2,7 @@
 """lumen_aur: reading PKGBUILDs without running them, finding what they need, the order of the builds. Nothing here
 goes to the internet nor runs pacman: the answers are made up. Run with PYTHONPATH at the installed modules."""
 import io, os, tarfile, tempfile, unittest
+from unittest import mock
 
 import lumen_aur as aur
 
@@ -159,6 +160,67 @@ class Sources(unittest.TestCase):
         folder = aur.prepare(os.path.join(clone, "PKGBUILD"), cache=os.path.join(self.root, "cache"))
         self.assertEqual(sorted(os.listdir(folder)), ["PKGBUILD", "fix.patch", "hello.install"])
         self.assertEqual(aur.Pkg(folder, aur.read_fields(folder)).files(), ["PKGBUILD", "hello.install", "fix.patch"])
+
+
+class Hostile(unittest.TestCase):
+    """A PKGBUILD or snapshot may name anything: no name in it becomes a path outside the cache."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = self.dir.name
+        self.cache = os.path.join(self.root, "cache")
+        self.keep = write(os.path.join(self.root, "victim"), "keep", "x")
+
+    def test_a_base_that_leads_out_of_the_cache_is_refused(self):
+        for base in (os.path.join(self.root, "victim"), "../victim", "..", ".", "a/../../victim", ".hidden", "-rf"):
+            with self.subTest(base):
+                clone = os.path.join(self.root, "clone")
+                write(clone, "PKGBUILD", "x")
+                write(clone, ".SRCINFO", srcinfo(base, names=["app"]))
+                write(self.cache, "other", "x")
+                with self.assertRaises(OSError):
+                    aur.prepare(clone, cache=self.cache)
+                self.assertTrue(os.path.isfile(self.keep))
+                self.assertTrue(os.path.isfile(os.path.join(self.cache, "other")))
+
+    def test_the_names_makepkg_allows_are_taken(self):
+        for base in ("a", "lib32-gtk+", "python-Foo_bar.2", "a@b"):
+            with self.subTest(base):
+                clone = os.path.join(self.root, "clone")
+                write(clone, "PKGBUILD", "x")
+                write(clone, ".SRCINFO", srcinfo(base))
+                self.assertEqual(aur.prepare(clone, cache=self.cache), os.path.join(self.cache, base))
+
+    def test_a_base_from_the_aur_is_not_a_path(self):
+        with mock.patch.object(aur, "_get", return_value=b"x") as got:
+            for base in ("../victim", os.path.join(self.root, "victim", "new")):
+                with self.subTest(base):
+                    with self.assertRaises(OSError):
+                        aur.Query().fetch(base, self.cache)
+        got.assert_not_called()
+        self.assertEqual(os.listdir(os.path.join(self.root, "victim")), ["keep"])
+
+    def test_a_snapshot_of_the_cache_itself_is_refused(self):
+        path = os.path.join(self.root, "dot.tar.gz")
+        with tarfile.open(path, "w:gz") as t:
+            info = tarfile.TarInfo("./PKGBUILD")
+            info.size = 1
+            t.addfile(info, io.BytesIO(b"x"))
+        other = write(os.path.join(self.cache, "other"), "PKGBUILD", "x")
+        with self.assertRaises(OSError):
+            aur.unpack(path, self.cache)
+        self.assertTrue(os.path.isfile(other))
+
+    def test_an_install_script_outside_the_folder_is_left_alone(self):
+        clone = os.path.join(self.root, "clone")
+        write(clone, "PKGBUILD", "x")
+        write(clone, ".SRCINFO", srcinfo("app") + "\tinstall = ../victim/keep\n\tinstall = %s\n" % self.keep)
+        pkg = aur.Pkg(clone, aur.read_fields(clone))
+        self.assertEqual(pkg.files(), ["PKGBUILD"])
+        folder = aur.prepare(clone, cache=self.cache)
+        self.assertEqual(sorted(os.listdir(self.cache)), ["app"])
+        self.assertEqual(sorted(os.listdir(folder)), [".SRCINFO", "PKGBUILD"])
 
 
 class Resolving(unittest.TestCase):

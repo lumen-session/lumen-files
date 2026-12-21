@@ -1319,3 +1319,8 @@ msgstr "«%(file)s» no se guardó de vuelta: %(error)s"
 #, python-format
 msgid "“%s” is damaged"
 msgstr "«%s» está dañado"
+
+#: src/lumen_aur.py.in
+#, python-format
+msgid "“%s” is not a package name"
+msgstr "“%s” no es un nombre de paquete"

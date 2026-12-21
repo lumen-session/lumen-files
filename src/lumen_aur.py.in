@@ -1,7 +1,9 @@
 """Packages from the AUR, for lumen-files on Arch: what a PKGBUILD needs (read, never run, before the person has seen
 it), where each of those comes from, the order they are built in and the commands that build and install them.
 No GTK. Only aur.archlinux.org is asked, and only here."""
-import json, os, platform, re, shlex, shutil, subprocess, tarfile, urllib.parse, urllib.request
+import gettext, json, os, platform, re, shlex, shutil, subprocess, tarfile, urllib.parse, urllib.request
+
+_ = gettext.translation("@domain@", "@localedir@", fallback=True).gettext
 
 AUR = "https://aur.archlinux.org"
 TIMEOUT = 20
@@ -10,6 +12,7 @@ CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.
 FIELDS = ("pkgbase", "pkgname", "pkgver", "pkgrel", "epoch", "pkgdesc", "depends", "makedepends", "checkdepends",
           "provides", "source", "install", "arch")
 NEEDS = ("depends", "makedepends", "checkdepends")
+NAME = re.compile(r"[A-Za-z0-9@_+][A-Za-z0-9@._+-]*")      # a package's, as makepkg allows: never a path
 
 
 class Pkg:
@@ -38,7 +41,20 @@ class Pkg:
         """What to read before building: the PKGBUILD first, then its install scripts and its local files."""
         names = ["PKGBUILD"] + [f for f in self.install + [local(s) for s in self.sources]
                                 if f and f != "PKGBUILD"]
-        return [f for f in dict.fromkeys(names) if os.path.isfile(os.path.join(self.folder, f))]
+        return [f for f in dict.fromkeys(names)
+                if _inside(f) and os.path.isfile(os.path.join(self.folder, f))]
+
+
+def _inside(name):
+    """Whether a file's name, as a PKGBUILD gives it, stays in its folder."""
+    return not os.path.isabs(name) and ".." not in name.split("/")
+
+
+def cache_path(cache, name):
+    """The folder of the package name in the cache; OSError for a name that is none, which could lead out of it."""
+    if not NAME.fullmatch(name):
+        raise OSError(_("“%s” is not a package name") % name)
+    return os.path.join(cache, name)
 
 
 def name_of(dep):
@@ -89,7 +105,7 @@ def unpack(path, into):
             tops = {m.name.split("/")[0] for m in members}
             if len(tops) != 1:
                 raise OSError("%s: not one folder" % os.path.basename(path))
-            target = os.path.join(into, tops.pop())
+            target = cache_path(into, tops.pop())
             if os.path.exists(target):
                 shutil.rmtree(target)
             try:
@@ -111,7 +127,7 @@ def prepare(path, cache=CACHE):
         return unpack(path, cache)
     folder = path if kind == "folder" else os.path.dirname(os.path.abspath(path))
     pkg = Pkg(folder, read_fields(folder))
-    target = os.path.join(cache, pkg.base)
+    target = cache_path(cache, pkg.base)
     if os.path.exists(target):
         shutil.rmtree(target)
     os.makedirs(target)
@@ -229,8 +245,8 @@ class Query:
 
     def fetch(self, base, cache=CACHE):
         """The folder of base's snapshot, downloaded and unpacked in the cache."""
+        path = cache_path(cache, base) + ".tar.gz"
         os.makedirs(cache, exist_ok=True)
-        path = os.path.join(cache, base + ".tar.gz")
         with open(path, "wb") as f:
             f.write(_get(AUR + "/cgit/aur.git/snapshot/%s.tar.gz" % urllib.parse.quote(base), SNAPSHOT))
         try:
