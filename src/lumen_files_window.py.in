@@ -116,9 +116,6 @@ _SORTS = (("name", _("Name")), ("mtime", _("Modified")), ("created", _("Created"
           ("type", _("Type")))
 _GROUPS = (("none", _("Don't group")), ("type", _("Type")), ("date", _("Date")), ("size", _("Size")))
 _REFRESH_MIN = 150      # ms between redraws of a folder that is still being listed, at least
-# terminals by their desktop file, when there is no x-terminal-emulator: as the start menu pins them
-_TERMINALS = ("xfce4-terminal", "org.gnome.Terminal", "org.gnome.Console", "org.kde.konsole", "Alacritty", "kitty",
-              "foot", "debian-xterm")
 _OPEN_WITH_MAX = 12     # applications listed in "Open With"
 _FOUND_MAX = 5000       # files found that are shown, at most: more would only slow the window
 _ENTER = 1.0            # seconds that Enter, pressed before anything was found, waits for something
@@ -126,19 +123,8 @@ _ENTER = 1.0            # seconds that Enter, pressed before anything was found,
 
 def terminal():
     """The command that opens a terminal in the folder it is run in, or None."""
-    path = shutil.which("x-terminal-emulator")
-    if path:
-        return [path]
-    for name in _TERMINALS:
-        try:
-            info = Gio.DesktopAppInfo.new(name + ".desktop")
-        except TypeError:
-            info = None
-        exe = info.get_executable() if info is not None else None
-        path = shutil.which(exe) if exe else None
-        if path:
-            return [path]
-    return None
+    path = apps.terminal()[0]
+    return [path] if path else None
 
 
 def _menu_text(text):

@@ -271,6 +271,11 @@ class Installing(unittest.TestCase):
         self.assertEqual(chosen[-2:], ["/x/a.deb", "r"])
         self.assertNotIn("--no-remove", chosen)
 
+    def test_lumen_terminal_comes_before_x_terminal_emulator(self):
+        program, flag = apps.terminal(have=lambda n: "/usr/bin/" + n
+                                      if n in ("lumen-terminal", "x-terminal-emulator") else None)
+        self.assertEqual((program, flag), ("/usr/bin/lumen-terminal", "-x"))
+
     def test_a_terminal_where_there_is_no_x_terminal_emulator(self):
         # xterm, at least, by its program when it has no desktop file
         program, flag = apps.terminal(have=lambda n: "/usr/bin/xterm" if n == "xterm" else None)

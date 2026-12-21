@@ -74,7 +74,11 @@ cat >"$WORK/bin/lumen-test-open" <<END
 #!/bin/sh
 printf '%s\n' "\$@" >"$WORK/opened"
 END
-chmod +x "$WORK/bin/x-terminal-emulator" "$WORK/bin/lumen-wallpaper" "$WORK/bin/lumen-test-open"
+cat >"$WORK/bin/lumen-terminal" <<END
+#!/bin/sh
+pwd >"$WORK/lumen-terminal"
+END
+chmod +x "$WORK/bin/lumen-terminal" "$WORK/bin/x-terminal-emulator" "$WORK/bin/lumen-wallpaper" "$WORK/bin/lumen-test-open"
 # lumen-files as installed, but one folder, $LUMEN_TEST_SLOW, takes 2 s to
 # read, as a slow drive would
 cat >"$WORK/bin/lumen-files" <<END
@@ -1070,7 +1074,7 @@ convert -size 8x8 xc:red "$MN/in/pic.png"
 sleep 1; pick pic; act wallpaper
 until_ grep -q -x "$MN/in/pic.png" "$WORK/wallpaper"; ok $? "Set as Wallpaper runs lumen-wallpaper with its path"
 act open-terminal
-until_ grep -q -x "$MN/in" "$WORK/terminal"; ok $? "Open Terminal Here opens one in the folder"
+until_ grep -q -x "$MN/in" "$WORK/lumen-terminal"; ok $? "Open Terminal Here opens lumen-terminal in the folder"
 pick @two; key ctrl+i
 until_ dialog Propiedades; ok $? "Ctrl+I shows its properties"
 xdotool windowactivate --sync "$(xdotool search --onlyvisible --name Propiedades | head -1)"; key Escape
