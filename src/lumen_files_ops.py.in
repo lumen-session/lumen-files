@@ -17,6 +17,7 @@ import functools, gettext, os, re, shutil, subprocess, tarfile, threading, urlli
 
 from gi.repository import Gio, GLib
 
+from lumen_files_archive import _ZST_TAR, _open_tar
 from lumen_files_search import mount_points
 
 _translation = gettext.translation("@domain@", "@localedir@", fallback=True)
@@ -445,13 +446,25 @@ def _extract_tar(path, tmp, run, name):
         for m in tf:
             run.check()
             yield m
+    proc = None
     try:
-        with tarfile.open(path, "r:*") as tf:
+        tf, proc = _open_tar(path)
+        with tf:
             tf.extractall(tmp, members=members(tf), filter="data")
+        if proc is not None:
+            while proc.stdout.read(1 << 16):    # the tar's padding
+                pass
+            if proc.wait() != 0:                # cut short at the end of a member
+                _fail(Gio.IOErrorEnum.FAILED, _("“%s” is damaged") % name)
     except tarfile.FilterError:
         raise ValueError(_OUTSIDE % name) from None
     except (tarfile.TarError, EOFError, OSError) as e:
         _fail(Gio.IOErrorEnum.FAILED, str(e))
+    finally:
+        if proc is not None:
+            proc.stdout.close()
+            proc.kill()
+            proc.wait()
 
 
 def _umask():
@@ -1372,7 +1385,8 @@ class Ops:
         path, name = f.get_path(), _display(f)
         if _info(f, run.cancellable) is None:
             raise _error(Gio.IOErrorEnum.NOT_FOUND, _("“%s” is gone") % name)
-        tar = _is_tar(path)
+        # a .tar.zst goes straight to tarfile, through zstd: not every 7-Zip reads zstd
+        tar = _is_tar(path) or bool(_ZST_TAR.search(path) and shutil.which("zstd"))
         if not tar:     # 7z: what it holds is looked at before anything is written
             # -spd: * and ? in its name are no wildcards (a*.zip is not also ab.zip)
             _check_7z_listing(_run_7z(["l", "-slt", "-ba", "-spd", "-p", "--", path], run.cancellable), name)

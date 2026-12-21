@@ -1314,3 +1314,8 @@ msgstr "«%(archive)s» no se actualizó con los cambios de «%(file)s»: %(erro
 #, python-format
 msgid "“%(file)s” was not put back: %(error)s"
 msgstr "«%(file)s» no se guardó de vuelta: %(error)s"
+
+#: src/lumen_files_ops.py.in
+#, python-format
+msgid "“%s” is damaged"
+msgstr "«%s» está dañado"
