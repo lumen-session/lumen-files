@@ -154,6 +154,21 @@ class RoundTrip(Base):
             self.assertEqual(tree(out), {"secret.txt": ("f", b"hush")})
 
     @unittest.skipUnless(HAVE_7Z, "no 7z")
+    def test_compress_with_a_password_stores_links_as_links(self):
+        put(self.path("secret"), b"the private key " * 100)
+        os.mkdir(self.path("d"))
+        os.symlink(self.path("secret"), self.path("d", "l"))
+        os.symlink(self.path("secret"), self.path("alone"))
+        seven = next(shutil.which(n) for n in ("7z", "7zz", "7za") if shutil.which(n))
+        for end in (".zip", ".7z"):
+            dest = self.path("s" + end)
+            got = self.ops.compress([uri(self.path("d")), uri(self.path("alone"))], uri(dest), password="S")
+            self.assertEqual(got, uri(dest), self.cb.errors)
+            listing = subprocess.run([seven, "l", "-slt", "-pS", dest], input=b"", capture_output=True).stdout
+            self.assertEqual(listing.count(b" lrwxrwxrwx"), 2, listing)
+            self.assertNotIn(b"Size = 1600\n", listing)
+
+    @unittest.skipUnless(HAVE_7Z, "no 7z")
     def test_archives_with_odd_names_of_their_own(self):
         put(self.path("@a"), b"a")
         for name in ("-x.zip", "@y.7z", "-z.tar.gz"):

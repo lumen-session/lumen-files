@@ -1324,3 +1324,7 @@ msgstr "«%s» está dañado"
 #, python-format
 msgid "“%s” is not a package name"
 msgstr "“%s” no es un nombre de paquete"
+
+#: src/lumen_files_window.py.in
+msgid "Not all could be checked in the archive: what could not is still where it was"
+msgstr "No se pudo comprobar todo en el archivo comprimido: lo que no, sigue donde estaba"

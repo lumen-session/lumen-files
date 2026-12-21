@@ -1605,18 +1605,19 @@ class Window(Gtk.ApplicationWindow):
             tab.say(_("An archive can't be put into itself"))
             return
 
+        left = []
+
         def work(c):
-            got = arc.add(archive, paths, inner, c)
-            if from_cut:
-                for p in paths:
-                    if os.path.isdir(p) and not os.path.islink(p):
-                        shutil.rmtree(p)
-                    else:
-                        os.unlink(p)
+            if not from_cut:
+                return arc.add(archive, paths, inner, c)
+            got, kept = arc.move_in(archive, paths, inner, c)
+            left[:] = kept
             return got
 
         def after(got):
-            if from_cut and got:
+            if left:
+                tab.say(_("Not all could be checked in the archive: what could not is still where it was"))
+            elif from_cut and got:
                 self.jobs.clipboard.forget_cut(uris)
         self._archive_job(tab, _("Adding to the archive"), archive, work, after=after)
 

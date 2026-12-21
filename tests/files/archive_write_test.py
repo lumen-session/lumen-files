@@ -4,7 +4,7 @@ from unittest import mock
 from gi.repository import Gio, GLib
 
 import lumen_files_archive as arc
-from archive_fixtures import SEVEN, ZSTD, make
+from archive_fixtures import SEVEN, ZSTD, make, tree
 
 FORMATS = ["t.zip", "t.7z", "t.tar", "t.tar.gz", "t.tar.xz", "t.tar.bz2"] + (["t.tar.zst"] if ZSTD else [])
 
@@ -217,6 +217,75 @@ class Changing(unittest.TestCase):
         uri = make(os.path.join(self.dir, "t.7z"), {"x": b"x"})
         self.assertEqual(arc.add(uri, [p], ""), ["-a*?.txt"])
         self.assertEqual(self.content(uri, "-a*?.txt"), b"odd")
+
+    SECRET = b"the private key " * 100
+
+    def linked(self):
+        """A folder with links out of it and inside it, and a link on its own: [folder, link]."""
+        top = tempfile.mkdtemp(dir=self.dir)
+        secret = self.file("secret/id_rsa", self.SECRET)
+        folder = os.path.join(top, "@dir")
+        tree(folder, {"f.txt": b"f", "sub/out": ("link", secret), "sub/in": ("link", "../f.txt"),
+                      "sub/outdir": ("link", os.path.dirname(secret)), "@only/l": ("link", secret)})
+        os.symlink(secret, os.path.join(top, "@alone"))
+        return [folder, os.path.join(top, "@alone")]
+
+    def archives(self):
+        """Every format, and the encrypted zip and 7z too."""
+        out = self.each()
+        for name, hide in (("e.zip", False), ("e.7z", True)):
+            folder = tempfile.mkdtemp(dir=self.dir)
+            uri = make(os.path.join(folder, name), {"top.txt": b"t"}, password="S", hide_names=hide)
+            arc.passwords[uri] = "S"
+            out.append((name, uri))
+        return out
+
+    def test_links_go_in_as_links(self):
+        paths = self.linked()
+        for name, uri in self.archives():
+            for inner_dir in ("", "new/er"):
+                with self.subTest(name, into=inner_dir):
+                    arc.add(uri, paths, inner_dir)
+                    got = arc.listing(uri).members
+                    at = inner_dir + "/" if inner_dir else ""
+                    for link in ("@alone", "@dir/sub/out", "@dir/sub/in", "@dir/sub/outdir", "@dir/@only/l"):
+                        self.assertIsNotNone(got[at + link].link, link)
+                    self.assertFalse(got[at + "@dir/f.txt"].link)
+                    self.assertNotIn(at + "@dir/sub/outdir/id_rsa", got)
+                    self.assertNotIn(len(self.SECRET), [m.size for m in got.values()])
+                    if name.startswith("e."):
+                        self.assertTrue(got[at + "@dir/f.txt"].encrypted)
+
+    def test_move_in_takes_the_originals_and_not_what_links_point_to(self):
+        for name, uri in self.archives():
+            with self.subTest(name):
+                paths = self.linked()
+                self.assertEqual(arc.move_in(uri, paths, ""), (["@dir", "@alone"], []))
+                self.assertFalse(any(os.path.lexists(p) for p in paths))
+                self.assertEqual(os.listdir(os.path.join(self.dir, "src", "secret")), ["id_rsa"])
+                self.assertEqual(self.content(uri, "@dir/f.txt"), b"f")
+
+    def test_move_in_keeps_what_is_not_in_the_archive(self):
+        real = arc.add
+
+        def add_then_change(*args):
+            placed = real(*args)
+            self.file("m/late.txt", b"came after")
+            self.file("m/edited.txt", b"edited since")
+            return placed
+        for name, uri in self.each():
+            with self.subTest(name):
+                folder = os.path.dirname(self.file("m/kept.txt", b"k"))
+                self.file("m/edited.txt", b"e")
+                os.mkfifo(os.path.join(folder, "pipe"))
+                if name.startswith("t.tar"):
+                    os.unlink(os.path.join(folder, "pipe"))     # a tar keeps pipes
+                with mock.patch.object(arc, "add", add_then_change):
+                    _placed, left = arc.move_in(uri, [folder], "")
+                self.assertEqual(left, [folder])
+                self.assertEqual(sorted(os.listdir(folder)),
+                                 sorted(["edited.txt", "late.txt"] + ([] if name.startswith("t.tar") else ["pipe"])))
+                shutil.rmtree(folder)
 
 
 if __name__ == "__main__":
