@@ -451,7 +451,7 @@ class Spanish(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_every_lumen_files_string(self):
-        desktop = os.path.join(ROOT, "desktop")
+        desktop = os.path.join(ROOT, "src")
         sources = sorted(os.path.join(desktop, n) for n in os.listdir(desktop)
                          if n == "lumen-files.py.in" or (n.startswith("lumen_files_") and n.endswith(".py.in")))
         self.assertIn(os.path.join(desktop, "lumen_files_dbus.py.in"), sources)

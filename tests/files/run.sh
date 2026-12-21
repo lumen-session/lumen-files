@@ -501,7 +501,7 @@ ok $? "opaque again when picom stops ($(px $sx $sy), $(px $((sx + 8)) $sy))"
 
 # with the example picom.conf (glx), the stripes behind the sidebar are blurred:
 # neighbouring pixels nearly alike; above the rounded corner
-picom --config "$ROOT/desktop/examples/picom.conf" >/dev/null 2>&1 &
+picom --config "$PREFIX/share/lumen-wm/setup/picom.conf" >/dev/null 2>&1 &
 PICOM=$!
 sleep 3
 shot
