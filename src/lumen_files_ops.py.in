@@ -524,8 +524,8 @@ class _Skip(Exception):
 class _Action:
     """One operation in the journal: how to do it again, and the steps that undo it."""
 
-    def __init__(self, kind, args):
-        self.kind, self.args, self.steps = kind, args, []
+    def __init__(self, kind, args, redoable=True):
+        self.kind, self.args, self.steps, self.redoable = kind, args, [], redoable
 
 
 class _Run:
@@ -612,7 +612,8 @@ class Journal:
         finally:
             with self._lock:
                 if finished:
-                    self._redo.append(action)
+                    if action.redoable:
+                        self._redo.append(action)
                 elif action.steps:
                     self._undo.append(action)
         return skipped
@@ -642,8 +643,8 @@ class Ops:
         self.journal = journal
         self._redoing = False
 
-    def _run(self, kind, args, cancellable, body, record=True):
-        action = _Action(kind, args) if record and self.journal is not None else None
+    def _run(self, kind, args, cancellable, body, record=True, redoable=True):
+        action = _Action(kind, args, redoable) if record and self.journal is not None else None
         run = _Run(self, cancellable, action)
         result = []
         try:
@@ -1322,7 +1323,8 @@ class Ops:
             except _Skip:
                 got = None
             result.append(got)
-        got = self._run("compress", (uris, dest_uri), cancellable, body)
+        # the password is kept nowhere, so what had one is not made again: it would come out without it
+        got = self._run("compress", (uris, dest_uri), cancellable, body, redoable=not password)
         return got[0] if got else None
 
     def _compress_once(self, run, paths, dest, kind, password=None):
