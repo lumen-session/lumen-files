@@ -1,6 +1,6 @@
 """The Applications folder of lumen-files (~/Applications): how its applications are named, and installing into it
 an AppImage or a package of the system's own (.deb, .rpm, .pkg.tar.zst). No GTK."""
-import ctypes.util, os, re, shutil, struct, subprocess, tempfile, threading
+import ctypes.util, os, re, shutil, struct, subprocess, tempfile
 
 from gi.repository import Gio, GLib
 
@@ -462,34 +462,17 @@ def install_appimage(source):
     return Gio.File.new_for_path(dest).get_uri()
 
 
-_adopting = threading.Lock()
-
-
-def adopt_appimages():
-    """Put in the start menu the AppImages of the Applications folder that are not there yet (as ones copied in
-    by hand): only whole ones, that may run. Their entries' paths."""
-    with _adopting:
-        return _adopt()
-
-
-def _adopt():
+def adopt_appimage(path):
+    """Put in the start menu an AppImage of the Applications folder that is not there yet (as one copied in by hand):
+    only a whole one, that may run, and only once it is run. Its entry's path, or None."""
     try:
-        names = sorted(os.listdir(folder()))
+        if (os.path.dirname(path) != folder() or not path.lower().endswith(".appimage") or os.path.islink(path)
+                or not os.path.isfile(path) or not os.access(path, os.X_OK) or _entry_of(path)
+                or check_appimage(path)):
+            return None
+        return add_to_menu(path)
     except OSError:
-        return []
-    made = []
-    for name in names:
-        path = os.path.join(folder(), name)
-        try:
-            if (not name.lower().endswith(".appimage") or not os.path.isfile(path) or os.path.islink(path)
-                    or not os.access(path, os.X_OK) or _entry_of(path) or check_appimage(path)):
-                continue
-            entry = add_to_menu(path)
-        except OSError:
-            continue
-        if entry:
-            made.append(entry)
-    return made
+        return None
 
 
 def package_of(link):

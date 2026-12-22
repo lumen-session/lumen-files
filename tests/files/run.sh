@@ -1248,6 +1248,39 @@ case "|$MENU|" in *"|Desinstalar|"*) ok 0 "the menu of an installed application 
 case "|$MENU|" in *"|Mover a la papelera|"*|*"|Eliminar definitivamente…|"*|*"Eliminar"*) ok 1 "and not Trash or Delete ($MENU)";;
     *) ok 0 "and not Trash or Delete";; esac
 
+# an AppImage that turns up in Applications joins the start menu only once it is run, not by looking at the folder
+# (a real program, marked as a type 2 AppImage)
+python3 -c 'import sys; d = bytearray(open("/bin/true", "rb").read()); d[8:11] = b"AI\x02"
+open(sys.argv[1], "wb").write(d)' "$HOME/Applications/Hand.AppImage"
+chmod +x "$HOME/Applications/Hand.AppImage"
+cat >"$WORK/adopt-probe.py" <<'PY'
+import glob, os, runpy, sys, types
+sys.path.insert(0, sys.argv[1] + "/share/lumen-wm")
+ns = runpy.run_path(sys.argv[1] + "/bin/lumen-files", run_name="probe")
+from gi.repository import Gio, Gtk, GLib
+app = ns["Files"](); app.register(None)
+w = app.window(); w.open("file://" + sys.argv[2])
+path = sys.argv[2] + "/Hand.AppImage"
+made = lambda: len(glob.glob(os.path.join(GLib.get_user_data_dir(), "applications", "lumen-appimage-Hand*")))
+def run():
+    print("SEEN:", made(), flush=True)
+    w.tab._activated(w.tab.view, types.SimpleNamespace(is_dir=False, content_type="application/x-executable",
+                                                       uri=Gio.File.new_for_path(path).get_uri(), name="Hand",
+                                                       title=None))
+    GLib.timeout_add(2000, done)
+def done():
+    print("RUN:", made(), flush=True)
+    Gtk.main_quit()
+GLib.timeout_add(3000, run)
+Gtk.main()
+PY
+ADOPT=$(timeout 30 python3 "$WORK/adopt-probe.py" "$PREFIX" "$HOME/Applications" 2>>"$WORK/log")
+case "$ADOPT" in *"SEEN: 0"*) ok 0 "looking at Applications registers no AppImage";;
+    *) ok 1 "looking at Applications registers no AppImage ($ADOPT)";; esac
+case "$ADOPT" in *"RUN: 1"*) ok 0 "running one puts it in the start menu";;
+    *) ok 1 "running one puts it in the start menu ($ADOPT)";; esac
+rm -f "$HOME/Applications/Hand.AppImage" "${XDG_DATA_HOME:-$HOME/.local/share}"/applications/lumen-appimage-Hand*
+
 # archives are folders (lumen_files_archive)
 if command -v 7z >/dev/null; then
 quit_app
