@@ -8,6 +8,7 @@ _ = gettext.translation("@domain@", "@localedir@", fallback=True).gettext
 AUR = "https://aur.archlinux.org"
 TIMEOUT = 20
 SNAPSHOT = 20 * 1024 * 1024         # the most a snapshot may weigh
+REVIEW_MAX = 512 * 1024             # the most of a file that is shown to be read
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "lumen-files", "aur")
 FIELDS = ("pkgbase", "pkgname", "pkgver", "pkgrel", "epoch", "pkgdesc", "depends", "makedepends", "checkdepends",
           "provides", "source", "install", "arch")
@@ -134,6 +135,23 @@ def prepare(path, cache=CACHE):
     for name in pkg.files() + ([".SRCINFO"] if os.path.isfile(os.path.join(folder, ".SRCINFO")) else []):
         shutil.copy2(os.path.join(folder, name), os.path.join(target, name))
     return target
+
+
+# ---- what the person reads
+
+def review(folder):
+    """[(name, text)] of every file in folder, the PKGBUILD first: a build can run any of them, declared or not.
+    None for the text of one too big to be shown whole. Control characters are shown as such, never dropped."""
+    names = sorted(os.path.relpath(os.path.join(top, f), folder) for top, _dirs, files in os.walk(folder)
+                   for f in files)
+    names.sort(key=lambda n: n != "PKGBUILD")
+    out = []
+    for name in names:
+        with open(os.path.join(folder, name), "rb") as f:
+            data = f.read(REVIEW_MAX + 1)
+        out.append((name, None if len(data) > REVIEW_MAX else "".join(
+            c if c in "\n\t" or c.isprintable() else "\ufffd" for c in data.decode("utf-8", "replace"))))
+    return out
 
 
 # ---- reading, without running

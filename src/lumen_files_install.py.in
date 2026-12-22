@@ -319,6 +319,7 @@ class BuildAur(Gtk.Dialog):
         self.path, self.done, self.query = Gio.File.new_for_uri(uri).get_path(), done, query
         self.plan, self.groups, self.process, self.busy, self.gone = None, [], None, False, False
         self.seen, self.ready = set(), False
+        self.unread = None      # a file that could not be shown: nothing is built then
         box = self.get_content_area()
         box.set_spacing(8)
         box.set_border_width(16)
@@ -395,6 +396,8 @@ class BuildAur(Gtk.Dialog):
             self._failed(_("makepkg is not installed: install base-devel."))
         for b in plan.builds:
             self.tabs.append_page(self._page(b), Gtk.Label(label="● " + b.base))
+        if self.unread:
+            self._failed(_("“%s” could not be read whole, so nothing is built.") % text(self.unread))
         reveal(self.tabs)
         self.note.show()
         # only now a page shows because it was chosen: GTK switches by itself while the tabs are being made
@@ -405,15 +408,17 @@ class BuildAur(Gtk.Dialog):
 
     def _page(self, pkg):
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
-        for name in pkg.files():
+        try:
+            files = aur.review(pkg.folder)
+        except OSError as e:
+            files, self.unread = [], str(e)
+        for name, body in files:
             head = Gtk.Label(xalign=0)
-            head.set_markup("<b>%s</b>" % GLib.markup_escape_text(name))
+            head.set_markup("<b>%s</b>" % GLib.markup_escape_text(text(name)))
             column.pack_start(head, False, False, 0)
-            try:
-                with open(os.path.join(pkg.folder, name), encoding="utf-8", errors="replace") as f:
-                    body = f.read(512 * 1024)
-            except OSError as e:
-                body = str(e)
+            if body is None:
+                self.unread = name
+                body = _("Too big to be read here, so it can't be built from here.")
             if GtkSource is not None:
                 buf = GtkSource.Buffer(highlight_syntax=True)
                 lang = GtkSource.LanguageManager.get_default().get_language("sh")
@@ -423,7 +428,7 @@ class BuildAur(Gtk.Dialog):
             else:
                 buf = Gtk.TextBuffer()
                 view = Gtk.TextView(buffer=buf)
-            buf.set_text(text(body))
+            buf.set_text(body)
             view.set_editable(False)
             view.set_monospace(True)
             column.pack_start(view, False, False, 0)
@@ -437,6 +442,7 @@ class BuildAur(Gtk.Dialog):
         self.seen.add(n)
         tabs.get_tab_label(tabs.get_nth_page(n)).set_text(self.plan.builds[n].base)
         self.accept.set_sensitive(len(self.seen) == len(self.plan.builds) and not self.plan.missing
+                                  and not self.unread
                                   and not self.busy and bool(apps.shutil.which("makepkg")))
 
     # ---- building and installing

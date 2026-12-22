@@ -1328,3 +1328,12 @@ msgstr "“%s” no es un nombre de paquete"
 #: src/lumen_files_window.py.in
 msgid "Not all could be checked in the archive: what could not is still where it was"
 msgstr "No se pudo comprobar todo en el archivo comprimido: lo que no, sigue donde estaba"
+
+#: src/lumen_files_install.py.in
+msgid "Too big to be read here, so it can't be built from here."
+msgstr "Demasiado grande para leerlo aquí, así que no se puede construir desde aquí."
+
+#: src/lumen_files_install.py.in
+#, python-format
+msgid "“%s” could not be read whole, so nothing is built."
+msgstr "No se pudo leer «%s» entero, así que no se construye nada."
