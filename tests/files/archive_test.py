@@ -4,9 +4,11 @@ extracted into a new folder of its own and nothing in it, by name or by link, is
 
 Nothing here goes to the Trash, so it runs on temporary folders of its own."""
 import io, os, shutil, stat, subprocess, tarfile, tempfile, threading, time, unittest, zipfile
+from unittest import mock
 
 from gi.repository import Gio
 
+import lumen_files_ops
 from lumen_files_ops import Callbacks, Journal, Ops, archive_kind, archive_stem, can_extract
 
 HAVE_7Z = any(shutil.which(n) for n in ("7z", "7zz", "7za"))
@@ -152,6 +154,41 @@ class RoundTrip(Base):
                                    capture_output=True)
             self.assertEqual(right.returncode, 0, right.stdout)
             self.assertEqual(tree(out), {"secret.txt": ("f", b"hush")})
+
+    @unittest.skipUnless(HAVE_7Z, "no 7z")
+    def test_compress_with_a_password_stores_links_as_links(self):
+        put(self.path("secret"), b"the private key " * 100)
+        os.mkdir(self.path("d"))
+        os.symlink(self.path("secret"), self.path("d", "l"))
+        os.symlink(self.path("secret"), self.path("alone"))
+        seven = next(shutil.which(n) for n in ("7z", "7zz", "7za") if shutil.which(n))
+        for end in (".zip", ".7z"):
+            dest = self.path("s" + end)
+            got = self.ops.compress([uri(self.path("d")), uri(self.path("alone"))], uri(dest), password="S")
+            self.assertEqual(got, uri(dest), self.cb.errors)
+            listing = subprocess.run([seven, "l", "-slt", "-pS", dest], input=b"", capture_output=True).stdout
+            self.assertEqual(listing.count(b" lrwxrwxrwx"), 2, listing)
+            self.assertNotIn(b"Size = 1600\n", listing)
+
+    @unittest.skipUnless(HAVE_7Z, "no 7z")
+    def test_redo_never_makes_the_archive_again_without_its_password(self):
+        put(self.path("secret.txt"), b"hush")
+        # undoing sends the archive to the Trash: here it is deleted instead
+        with mock.patch.object(lumen_files_ops, "_trash_file", lambda f, c: f.delete(c)):
+            for end in (".zip", ".7z"):
+                dest = self.path("s" + end)
+                self.ops.compress([uri(self.path("secret.txt"))], uri(dest), password="S")
+                self.journal.undo(self.cb)
+                self.assertFalse(os.path.exists(dest), self.cb.errors)
+                self.assertFalse(self.journal.can_redo)
+                self.journal.redo(self.cb)
+                self.assertFalse(os.path.exists(dest))
+            # one without a password is made again, as before
+            dest = self.path("open.zip")
+            self.ops.compress([uri(self.path("secret.txt"))], uri(dest))
+            self.journal.undo(self.cb)
+            self.journal.redo(self.cb)
+            self.assertTrue(os.path.exists(dest), self.cb.errors)
 
     @unittest.skipUnless(HAVE_7Z, "no 7z")
     def test_archives_with_odd_names_of_their_own(self):

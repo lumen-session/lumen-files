@@ -145,17 +145,19 @@ def remove_command(package, have=shutil.which, silent_sudo=None, fam=None):
     return _as_admin(lumen_distro.remove_args(package, fam or FAMILY), have, silent_sudo)
 
 
-# terminals by their desktop file, after x-terminal-emulator (Debian's), and what runs a command in each
-TERMINALS = (("lumen-terminal", "-x"), ("xfce4-terminal", "-x"), ("org.gnome.Terminal", "--"),
+# terminals by their desktop file, after lumen-terminal and x-terminal-emulator (Debian's), and what runs a command in
+# each
+TERMINALS = (("xfce4-terminal", "-x"), ("org.gnome.Terminal", "--"),
              ("org.gnome.Console", "--"), ("org.kde.konsole", "-e"), ("Alacritty", "-e"), ("kitty", None),
              ("foot", None), ("debian-xterm", "-e"), ("xterm", "-e"))
 
 
 def terminal(have=shutil.which):
     """(the program of a terminal there is, what goes before the command it should run) or (None, None)."""
-    path = have("x-terminal-emulator")
-    if path:
-        return path, "-e"
+    for name, flag in (("lumen-terminal", "-x"), ("x-terminal-emulator", "-e")):
+        path = have(name)
+        if path:
+            return path, flag
     for name, flag in TERMINALS:
         try:
             info = Gio.DesktopAppInfo.new(name + ".desktop")

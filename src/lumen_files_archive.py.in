@@ -4,7 +4,7 @@ members out, and changing them. No GTK.
 Inside an archive an entry's URI is lumen-archive://<the archive's URI, percent-encoded as one segment>/<path inside>;
 an archive inside one is itself such a URI. Passwords go to 7z through its standard input, never on its command
 line, and are kept in `passwords` (the archive's URI → the password) until the program ends."""
-import functools, gettext, hashlib, os, re, shutil, subprocess, tarfile, threading, time
+import functools, gettext, hashlib, os, re, shutil, stat, subprocess, tarfile, tempfile, threading, time
 from dataclasses import dataclass
 from urllib.parse import quote, unquote
 
@@ -723,11 +723,11 @@ def _replace(archive_uri, path, change, cancellable):
         forget(archive_uri)
 
 
-def _seven_change(archive_uri, lst, args, cancellable, cwd="/"):
+def _seven_change(archive_uri, lst, args, cancellable, cwd="/", switches=()):
     """Run a changing 7z command; Unreadable if it failed."""
-    extra = []
+    extra = list(switches)
     if lst.encrypted:
-        extra = ["-p"] + (["-mhe=on"] if lst.names_hidden else []) + (["-mem=AES256"] if lst.kind == "zip" else [])
+        extra += ["-p"] + (["-mhe=on"] if lst.names_hidden else []) + (["-mem=AES256"] if lst.kind == "zip" else [])
 
     def change(copy):
         status, text = run_7z([args[0]] + extra + ["-spd", "-bd", "-y", "--", copy] + args[1:], archive_uri,
@@ -741,12 +741,74 @@ def _seven_change(archive_uri, lst, args, cancellable, cwd="/"):
     return change
 
 
+def _hard_targets(path):
+    """The names that the hard links of the tar at path point to."""
+    tf, proc = _open_tar(path)
+    try:
+        return {_clean(t.linkname) for t in tf if t.islnk()}
+    finally:
+        tf.close()
+        if proc is not None:
+            proc.stdout.close()
+            proc.wait()
+
+
+class _HardLinks:
+    """Keeps a tar's hard links whole while its members are renamed or taken out: a hard link is only the name of
+    a member written before it."""
+
+    def __init__(self, targets, folder):
+        self.targets, self.folder = targets, folder
+        self.now = {}       # a linked name: the name it is written under
+        self.held = {}      # a linked name taken out: (its TarInfo, a file with what it held)
+
+    def put(self, out, t, data, edit):
+        old = t.name
+        target = _clean(t.linkname) if t.islnk() else None
+        results = edit(t, data)
+        names = [info.name for info, _f in results]
+        kept = any(info is t for info, _f in results)
+        if target is not None and kept:
+            if target in self.held:
+                # the first link left becomes the file; the ones after it link to it
+                info, held = self.held.pop(target)
+                info.name = t.name
+                held.seek(0)
+                out.addfile(info, held)
+                held.close()
+                self.now[target] = self.now[old] = t.name
+                return
+            t.linkname = self.now.get(target, target)
+            _own_names(t)
+        if old in self.targets:
+            if kept:
+                self.now[old] = t.name
+            elif old in names:          # replaced under the same name
+                self.now[old] = old
+            elif t.isfile():
+                held = tempfile.TemporaryFile(dir=self.folder)
+                shutil.copyfileobj(data, held)
+                self.held[old] = (t, held)
+            elif target is not None:    # a link to a link
+                self.now[old] = self.now.get(target, target)
+                if target in self.held:
+                    self.held[old] = self.held[target]
+        for info, f in results:
+            _put(out, info, f)
+
+
+def _own_names(info):
+    """Drop the names a PAX header gave info: they would be written instead of the ones it has now."""
+    info.pax_headers = {k: v for k, v in info.pax_headers.items() if k not in ("path", "linkpath")}
+
+
 def _rewrite_tar(path, copy, edit, cancellable):
     """Write the tar at path again into copy, each member through edit(TarInfo) -> [(TarInfo, file or None)];
     edit(None) at the end gives what to add."""
     mode = _tar_mode(path)
     plain = copy + ".tar" if mode == "zst" else copy
     try:
+        links = _HardLinks(_hard_targets(path), os.path.dirname(copy))
         tf, proc = _open_tar(path)
         try:
             with tarfile.open(plain, "w" if mode in ("", "zst") else "w:" + mode,
@@ -756,8 +818,8 @@ def _rewrite_tar(path, copy, edit, cancellable):
                         raise _cancelled()
                     data = tf.extractfile(t) if t.isfile() else None
                     t.name = _clean(t.name)
-                    for info, f in edit(t, data):
-                        _put(out, info, f)
+                    _own_names(t)
+                    links.put(out, t, data, edit)
                 for info, f in edit(None, None):
                     _put(out, info, f)
         finally:
@@ -829,16 +891,68 @@ def _join(inner_dir, name):
 
 
 def _stage(paths_names):
-    """A folder laid out as the archive will hold them, its entries links to the files: [(path, inner)]."""
+    """(a folder, the links in it): the folder laid out as the archive will hold [(path, inner)] (a path None: an
+    empty folder). 7z follows the links it is given, or with -snl keeps every one as a link, so there are two
+    trees: files/, folders and links to the files, to be followed; links/, the links there are, made again."""
     stage = os.path.join(cache_root(), "stage", key_of(repr((paths_names, time.time()))))
-    for path, inner in paths_names:
-        where = os.path.join(stage, inner)
-        os.makedirs(os.path.dirname(where), exist_ok=True)
-        if path is None:
+    files, links = os.path.join(stage, "files"), os.path.join(stage, "links")
+    os.makedirs(files)
+    os.makedirs(links)
+    linked, folders = [], []
+
+    def one(path, inner):
+        where = os.path.join(files, inner)
+        mode = None if path is None else os.lstat(path).st_mode
+        if mode is None or stat.S_ISDIR(mode):
             os.makedirs(where, exist_ok=True)
-        else:
+            if path is not None:
+                for name in sorted(os.listdir(path)):
+                    one(os.path.join(path, name), inner + "/" + name)
+                folders.append((path, inner))
+        elif stat.S_ISLNK(mode):
+            where = os.path.join(links, inner)
+            os.makedirs(os.path.dirname(where), exist_ok=True)
+            os.symlink(os.readlink(path), where)
+            st = os.lstat(path)
+            os.utime(where, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+            linked.append(inner)
+        elif stat.S_ISREG(mode):        # sockets, pipes and devices: nothing an archive keeps
+            os.makedirs(os.path.dirname(where), exist_ok=True)
             os.symlink(os.path.abspath(path), where)
-    return stage
+
+    try:
+        for path, inner in paths_names:
+            one(path, inner)
+        for path, inner in folders:     # as they are, once filled; still ours to remove
+            st = os.stat(path)
+            for where in (os.path.join(files, inner), os.path.join(links, inner)):
+                if os.path.isdir(where):
+                    os.chmod(where, stat.S_IMODE(st.st_mode) | 0o700)
+                    os.utime(where, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    return stage, linked
+
+
+def _seven_add(archive_uri, path, lst, pairs, cancellable):
+    """Add each (path, inner) of pairs to the 7z or zip archive at path, links as links and never followed."""
+    stage, linked = _stage(pairs)
+    try:
+        files, links = os.path.join(stage, "files"), os.path.join(stage, "links")
+        changes = []
+        tops = sorted(os.listdir(files))
+        if tops:
+            changes.append(_seven_change(archive_uri, lst, ["a"] + tops, cancellable, cwd=files))
+        changes += [_seven_change(archive_uri, lst, ["a"] + linked[i:i + 1000], cancellable, cwd=links,
+                                  switches=["-snl"]) for i in range(0, len(linked), 1000)]
+
+        def change(copy):
+            for c in changes:
+                c(copy)
+        _replace(archive_uri, path, change, cancellable)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 @_one_at_a_time
@@ -861,14 +975,53 @@ def add(archive_uri, paths, inner_dir, cancellable=None):
             return out
         _replace(archive_uri, path, lambda copy: _rewrite_tar(path, copy, edit, cancellable), cancellable)
     else:
-        stage = _stage(pairs)
-        try:
-            tops = sorted({inner.split("/")[0] for inner in placed})
-            _replace(archive_uri, path, _seven_change(archive_uri, lst, ["a"] + tops, cancellable, cwd=stage),
-                     cancellable)
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
+        _seven_add(archive_uri, path, lst, pairs, cancellable)
     return placed
+
+
+def _snapshot(path):
+    """{path below path ("" for itself): its lstat} of path and all in it; links are not followed."""
+    out = {"": os.lstat(path)}
+    if stat.S_ISDIR(out[""].st_mode):
+        for name in os.listdir(path):
+            for rel, st in _snapshot(os.path.join(path, name)).items():
+                out[name + "/" + rel if rel else name] = st
+    return out
+
+
+def _holds(member, path, then):
+    """Whether member is the file at path, unchanged since then (its lstat before it was added)."""
+    now = os.lstat(path)
+    if member is None or (now.st_dev, now.st_ino, now.st_mode) != (then.st_dev, then.st_ino, then.st_mode):
+        return False
+    if stat.S_ISDIR(now.st_mode):       # its times change as what is in it goes
+        return member.is_dir
+    if (now.st_size, now.st_mtime_ns) != (then.st_size, then.st_mtime_ns) or member.is_dir:
+        return False
+    if stat.S_ISLNK(now.st_mode):
+        return member.link is not None and member.link in ("", os.readlink(path))
+    return stat.S_ISREG(now.st_mode) and member.link is None and member.size == now.st_size
+
+
+@_one_at_a_time
+def move_in(archive_uri, paths, inner_dir, cancellable=None):
+    """add(), then delete of the originals only what the archive is seen to hold. (their paths inside, those of paths
+    of which something is left)."""
+    before = [_snapshot(p) for p in paths]
+    placed = add(archive_uri, paths, inner_dir, cancellable)
+    members = listing(archive_uri, cancellable).members
+    left = []
+    for path, inner, seen in zip(paths, placed, before):
+        for rel in sorted(seen, reverse=True):      # what is in a folder before the folder
+            p = os.path.join(path, rel) if rel else path
+            try:
+                if _holds(members.get(inner + "/" + rel if rel else inner), p, seen[rel]):
+                    (os.rmdir if stat.S_ISDIR(seen[rel].st_mode) else os.unlink)(p)
+            except OSError:     # gone, or a folder with something left in it
+                pass
+        if os.path.lexists(path):
+            left.append(path)
+    return placed, left
 
 
 @_one_at_a_time
@@ -972,10 +1125,10 @@ def mkdir(archive_uri, inner_dir, name, cancellable=None):
             return [(info, None)]
         _replace(archive_uri, path, lambda copy: _rewrite_tar(path, copy, edit, cancellable), cancellable)
     else:
-        stage = _stage([(None, target)])
+        stage = _stage([(None, target)])[0]
         try:
-            _replace(archive_uri, path, _seven_change(archive_uri, lst, ["a", target], cancellable, cwd=stage),
-                     cancellable)
+            _replace(archive_uri, path, _seven_change(archive_uri, lst, ["a", target], cancellable,
+                                                      cwd=os.path.join(stage, "files")), cancellable)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
     return target
@@ -996,12 +1149,7 @@ def update(archive_uri, inner, path_, cancellable=None):
             return [(t, data)]
         _replace(archive_uri, path, lambda copy: _rewrite_tar(path, copy, edit, cancellable), cancellable)
     else:
-        stage = _stage([(path_, inner)])
-        try:
-            _replace(archive_uri, path, _seven_change(archive_uri, lst, ["a", inner], cancellable, cwd=stage),
-                     cancellable)
-        finally:
-            shutil.rmtree(stage, ignore_errors=True)
+        _seven_add(archive_uri, path, lst, [(path_, inner)], cancellable)
 
 
 # ---- handing files to other programs
