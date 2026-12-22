@@ -14,6 +14,17 @@ n=0 fails=0
 ok() { n=$((n + 1)); if [ "$1" = 0 ]; then echo "ok $n - $2"; else fails=$((fails + 1)); echo "not ok $n - $2"; fi; }
 convert -size 600x400 xc:'#336699' "$WORK/pic.png"
 echo hola >"$WORK/a.xyz"
+# thumbnailers of our own, that try what a hostile file could make a real one do; each makes its picture only when
+# it is held back
+mkdir -p "$HOME/.local/share/thumbnailers"
+probe() {   # NAME TEST: a thumbnailer for application/x-NAME
+    printf '[Thumbnailer Entry]\nExec=sh -c '\''%s && cp "$1" "$2"'\'' sh %%i %%o\nMimeType=application/x-%s;\n' \
+        "$2" "$1" >"$HOME/.local/share/thumbnailers/$1.thumbnailer"
+}
+SANDBOX=; bwrap --ro-bind / / --unshare-net true 2>/dev/null && SANDBOX=1
+probe memory '[ "$(ulimit -v)" != unlimited ] && [ "$(ulimit -t)" != unlimited ]'
+probe net "[ \"\$(readlink /proc/self/ns/net)\" != \"$(readlink /proc/self/ns/net)\" ]"
+probe write "{ echo x >\"$WORK/home/written\" || true; }"
 lumen-thumbd 2>"$WORK/err" &
 sleep 1
 python3 -I - "$WORK" "$PREFIX" <<'P'
@@ -51,6 +62,25 @@ for i, (text, good) in enumerate(res):
 sys.exit(0 if all(g for _t, g in res) else 1)
 P
 rc=$?; ok $rc "the service answers and makes thumbnails"
+
+# thumbs NAME: ask for the thumbnail of a file of type application/x-NAME; true if it was made
+thumbs() {
+    cp "$WORK/pic.png" "$WORK/probe.$1"
+    gdbus call --session --dest org.freedesktop.thumbnails.Thumbnailer1 \
+        --object-path /org/freedesktop/thumbnails/Thumbnailer1 --method org.freedesktop.thumbnails.Thumbnailer1.Queue \
+        "['file://$WORK/probe.$1']" "['application/x-$1']" large default 0 >/dev/null
+    local out=$XDG_CACHE_HOME/thumbnails/large/$(printf %s "file://$WORK/probe.$1" | md5sum | cut -d' ' -f1).png
+    for _i in $(seq 50); do [ -s "$out" ] && return 0; sleep 0.1; done
+    return 1
+}
+thumbs memory; ok $? "a thumbnailer has its memory and time limited"
+if [ -n "$SANDBOX" ]; then
+    thumbs net; ok $? "and no network"
+    thumbs write; rc=$?; [ $rc = 0 ] && [ ! -e "$WORK/home/written" ]; ok $? "and writes nothing but its picture"
+else
+    echo "# skipped: no usable bwrap, no sandbox to check"
+fi
+[ -z "$(find "$XDG_CACHE_HOME/thumbnails" -mindepth 2 ! -name '*.png')" ]; ok $? "nothing is left beside the pictures"
 lumen-thumbd 2>"$WORK/err2"; [ $? = 1 ]; ok $? "a second service is refused"
 ! grep -E -A12 "Traceback" "$WORK/err"; ok $? "with nothing to complain about"
 echo "1..$n"

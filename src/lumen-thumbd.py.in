@@ -4,8 +4,11 @@
 It makes the pictures of the shared cache (~/.cache/thumbnails/<flavor>) with the programs that
 /usr/share/thumbnailers/*.thumbnailer name, and says so with the Ready signal. D-Bus starts it when
 lumen-files (or any file manager that speaks the same protocol) asks. Only one can own the name: tumbler
-has to be gone. Needs Python's GObject introspection."""
-import configparser, glob, hashlib, os, shlex, sys
+has to be gone. Needs Python's GObject introspection.
+
+A thumbnailer reads files that may come from anywhere, so it runs with its memory, processor time and output
+limited and, where bubblewrap works, with no network, no session bus and nothing to write but its picture."""
+import configparser, glob, hashlib, os, shlex, shutil, subprocess, sys, tempfile
 
 import gi
 gi.require_version("GdkPixbuf", "2.0")
@@ -13,6 +16,8 @@ from gi.repository import GdkPixbuf, Gio, GLib
 
 NAME = "org.freedesktop.thumbnails.Thumbnailer1"
 PATH = "/org/freedesktop/thumbnails/Thumbnailer1"
+# what a thumbnailer may use: of address space, seconds of processor and bytes of a file it writes
+LIMITS = ["--as=%d" % (4 << 30), "--cpu=60", "--fsize=%d" % (256 << 20), "--core=0"]
 SIZES = {"normal": 128, "large": 256, "x-large": 512, "xx-large": 1024}
 XML = """<node><interface name="org.freedesktop.thumbnails.Thumbnailer1">
 <method name="Queue"><arg type="as" direction="in"/><arg type="as" direction="in"/><arg type="s" direction="in"/>
@@ -62,6 +67,32 @@ def command(exe, uri, path, out, size):
     return words
 
 
+def sandbox_works():
+    """bubblewrap is there and may be used here (some containers and kernels refuse it)."""
+    try:
+        return subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-net", "true"], stderr=subprocess.DEVNULL,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def confine(argv, path, folder, sandbox):
+    """argv run within the limits and, with sandbox, able to read the system and path, and to write in folder."""
+    if sandbox:
+        runtime = GLib.get_user_runtime_dir()
+        box = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp"]
+        if runtime.startswith("/run/"):
+            box += ["--tmpfs", runtime]         # the sockets of the session
+        # after what is hidden: the file may be in there
+        box += ["--ro-bind", path, path, "--bind", folder, folder, "--proc", "/proc", "--unshare-net",
+                "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session",
+                "--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--setenv", "TMPDIR", "/tmp", "--"]
+        argv = box + argv
+    if shutil.which("prlimit"):
+        argv = ["prlimit"] + LIMITS + ["--"] + argv
+    return argv
+
+
 def stamp(png, uri, mtime):
     """png with the text the spec asks for, so that a reader can tell it is up to date."""
     pixbuf = GdkPixbuf.Pixbuf.new_from_file(png)
@@ -74,6 +105,7 @@ def stamp(png, uri, mtime):
 class Service:
     def __init__(self, conn):
         self.conn, self.makers, self.next, self.queue, self.busy = conn, thumbnailers(), 1, [], False
+        self.sandbox = sandbox_works()
         info = Gio.DBusNodeInfo.new_for_xml(XML)
         conn.register_object(PATH, info.interfaces[0], self.call, None, None)
 
@@ -128,22 +160,33 @@ class Service:
             return fail(1, "no thumbnailer for %s" % mime)
         out = cache_path(uri, flavor)
         os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
+        folder = None
         try:
-            mtime = int(os.stat(path).st_mtime)
-            proc = Gio.Subprocess.new(command(exe, uri, path, out, SIZES[flavor]),
+            real = os.path.realpath(path)
+            mtime = int(os.stat(real).st_mtime)
+            # it writes in a folder of its own: the other pictures are not its to touch
+            folder = tempfile.mkdtemp(prefix=".making-", dir=os.path.dirname(out))
+            made = os.path.join(folder, os.path.basename(out))
+            argv = command(exe, uri, real, made, SIZES[flavor])
+            proc = Gio.Subprocess.new(confine(argv, real, folder, self.sandbox),
                                       Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
         except (OSError, GLib.Error, ValueError) as e:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
             return fail(2, str(e))
         GLib.timeout_add_seconds(30, lambda: proc.force_exit() or False)
 
         def finished(p, result):
             try:
                 p.wait_finish(result)
-                ok = p.get_successful() and os.path.exists(out)
+                # a plain file: a link it left would be read, and stamped, from outside
+                ok = p.get_successful() and os.path.isfile(made) and not os.path.islink(made)
                 if ok:
-                    stamp(out, uri, mtime)
+                    stamp(made, uri, mtime)
+                    os.replace(made, out)
             except (GLib.Error, OSError):
                 ok = False
+            shutil.rmtree(folder, ignore_errors=True)
             if ok:
                 self.emit("Ready", "uas", handle, [uri])
                 self.work(handle, items, flavor, done)
