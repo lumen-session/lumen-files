@@ -4,7 +4,7 @@ members out, and changing them. No GTK.
 Inside an archive an entry's URI is lumen-archive://<the archive's URI, percent-encoded as one segment>/<path inside>;
 an archive inside one is itself such a URI. Passwords go to 7z through its standard input, never on its command
 line, and are kept in `passwords` (the archive's URI → the password) until the program ends."""
-import functools, gettext, hashlib, os, re, shutil, stat, subprocess, tarfile, threading, time
+import functools, gettext, hashlib, os, re, shutil, stat, subprocess, tarfile, tempfile, threading, time
 from dataclasses import dataclass
 from urllib.parse import quote, unquote
 
@@ -741,12 +741,74 @@ def _seven_change(archive_uri, lst, args, cancellable, cwd="/", switches=()):
     return change
 
 
+def _hard_targets(path):
+    """The names that the hard links of the tar at path point to."""
+    tf, proc = _open_tar(path)
+    try:
+        return {_clean(t.linkname) for t in tf if t.islnk()}
+    finally:
+        tf.close()
+        if proc is not None:
+            proc.stdout.close()
+            proc.wait()
+
+
+class _HardLinks:
+    """Keeps a tar's hard links whole while its members are renamed or taken out: a hard link is only the name of
+    a member written before it."""
+
+    def __init__(self, targets, folder):
+        self.targets, self.folder = targets, folder
+        self.now = {}       # a linked name: the name it is written under
+        self.held = {}      # a linked name taken out: (its TarInfo, a file with what it held)
+
+    def put(self, out, t, data, edit):
+        old = t.name
+        target = _clean(t.linkname) if t.islnk() else None
+        results = edit(t, data)
+        names = [info.name for info, _f in results]
+        kept = any(info is t for info, _f in results)
+        if target is not None and kept:
+            if target in self.held:
+                # the first link left becomes the file; the ones after it link to it
+                info, held = self.held.pop(target)
+                info.name = t.name
+                held.seek(0)
+                out.addfile(info, held)
+                held.close()
+                self.now[target] = self.now[old] = t.name
+                return
+            t.linkname = self.now.get(target, target)
+            _own_names(t)
+        if old in self.targets:
+            if kept:
+                self.now[old] = t.name
+            elif old in names:          # replaced under the same name
+                self.now[old] = old
+            elif t.isfile():
+                held = tempfile.TemporaryFile(dir=self.folder)
+                shutil.copyfileobj(data, held)
+                self.held[old] = (t, held)
+            elif target is not None:    # a link to a link
+                self.now[old] = self.now.get(target, target)
+                if target in self.held:
+                    self.held[old] = self.held[target]
+        for info, f in results:
+            _put(out, info, f)
+
+
+def _own_names(info):
+    """Drop the names a PAX header gave info: they would be written instead of the ones it has now."""
+    info.pax_headers = {k: v for k, v in info.pax_headers.items() if k not in ("path", "linkpath")}
+
+
 def _rewrite_tar(path, copy, edit, cancellable):
     """Write the tar at path again into copy, each member through edit(TarInfo) -> [(TarInfo, file or None)];
     edit(None) at the end gives what to add."""
     mode = _tar_mode(path)
     plain = copy + ".tar" if mode == "zst" else copy
     try:
+        links = _HardLinks(_hard_targets(path), os.path.dirname(copy))
         tf, proc = _open_tar(path)
         try:
             with tarfile.open(plain, "w" if mode in ("", "zst") else "w:" + mode,
@@ -756,8 +818,8 @@ def _rewrite_tar(path, copy, edit, cancellable):
                         raise _cancelled()
                     data = tf.extractfile(t) if t.isfile() else None
                     t.name = _clean(t.name)
-                    for info, f in edit(t, data):
-                        _put(out, info, f)
+                    _own_names(t)
+                    links.put(out, t, data, edit)
                 for info, f in edit(None, None):
                     _put(out, info, f)
         finally:

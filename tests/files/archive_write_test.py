@@ -1,4 +1,4 @@
-import gzip, os, shutil, tempfile, unittest
+import bz2, gzip, io, lzma, os, shutil, subprocess, tarfile, tempfile, unittest
 from unittest import mock
 
 from gi.repository import Gio, GLib
@@ -286,6 +286,82 @@ class Changing(unittest.TestCase):
                 self.assertEqual(sorted(os.listdir(folder)),
                                  sorted(["edited.txt", "late.txt"] + ([] if name.startswith("t.tar") else ["pipe"])))
                 shutil.rmtree(folder)
+
+
+class HardLinks(unittest.TestCase):
+    """A tar's hard links keep their content whatever happens to the member they point to."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        patch = mock.patch.object(GLib, "get_user_cache_dir", return_value=os.path.join(self.dir, "cache"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def each(self, first="d/first"):
+        """One archive of each tar kind: first, and two hard links to it, d/second and third."""
+        for suffix in ["", ".gz", ".xz", ".bz2"] + ([".zst"] if ZSTD else []):
+            folder = tempfile.mkdtemp(dir=self.dir)
+            plain = os.path.join(folder, "t.tar")
+            with tarfile.open(plain, "w", format=tarfile.PAX_FORMAT) as t:
+                info = tarfile.TarInfo(first)
+                info.size = 4
+                t.addfile(info, io.BytesIO(b"data"))
+                for name in ("d/second", "third"):
+                    link = tarfile.TarInfo(name)
+                    link.type, link.linkname = tarfile.LNKTYPE, first
+                    t.addfile(link)
+            path = plain + suffix
+            if suffix == ".zst":
+                subprocess.run(["zstd", "-q", "--rm", plain, "-o", path], check=True)
+            elif suffix:
+                opener = {".gz": gzip.open, ".xz": lzma.open, ".bz2": bz2.open}[suffix]
+                with open(plain, "rb") as f, opener(path, "wb") as out:
+                    out.write(f.read())
+                os.unlink(plain)
+            yield path, Gio.File.new_for_path(path).get_uri()
+
+    def read(self, path):
+        """{name: content} of the archive's files and hard links, extracted as tar would."""
+        if path.endswith(".zst"):
+            raw = subprocess.run(["zstd", "-q", "-d", "-c", path], check=True, capture_output=True).stdout
+            path = os.path.join(self.dir, "plain.tar")
+            with open(path, "wb") as f:
+                f.write(raw)
+        out = tempfile.mkdtemp(dir=self.dir)
+        with tarfile.open(path) as t:
+            t.extractall(out)
+        got = {}
+        for folder, _dirs, files in os.walk(out):
+            for name in files:
+                with open(os.path.join(folder, name), "rb") as f:
+                    got[os.path.relpath(os.path.join(folder, name), out)] = f.read()
+        return got
+
+    def test_deleting_the_target_keeps_what_links_to_it(self):
+        for path, uri in self.each():
+            arc.delete(uri, ["d/first"])
+            self.assertEqual(self.read(path), {"d/second": b"data", "third": b"data"})
+
+    def test_renaming_the_target_moves_the_links_with_it(self):
+        for path, uri in self.each():
+            arc.rename(uri, "d/first", "other")
+            self.assertEqual(self.read(path), {"d/other": b"data", "d/second": b"data", "third": b"data"})
+
+    def test_renaming_the_folder_of_the_target(self):
+        for path, uri in self.each():
+            arc.rename(uri, "d", "e")
+            self.assertEqual(self.read(path), {"e/first": b"data", "e/second": b"data", "third": b"data"})
+
+    def test_deleting_the_folder_of_the_target_and_a_link(self):
+        for path, uri in self.each():
+            arc.delete(uri, ["d"])
+            self.assertEqual(self.read(path), {"third": b"data"})
+
+    def test_names_that_need_a_header_of_their_own(self):
+        for path, uri in self.each("d/ni\u00f1o"):
+            arc.rename(uri, "d/ni\u00f1o", "a\u00f1o")
+            self.assertEqual(self.read(path), {"d/a\u00f1o": b"data", "d/second": b"data", "third": b"data"})
 
 
 if __name__ == "__main__":
