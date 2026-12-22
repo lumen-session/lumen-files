@@ -223,7 +223,7 @@ class Installing(unittest.TestCase):
         self.assertEqual(apps.shown(dest, False), ("probe", None))
         self.assertIsNone(apps.menu_entry(dest))
 
-    def test_appimages_copied_in_by_hand_join_the_start_menu(self):
+    def test_one_copied_in_by_hand_joins_the_start_menu_when_run(self):
         folder = self.home.name + "/Applications"
         os.makedirs(folder)
         for name, data, mode in (("Good.AppImage", appimage(), 0o755), ("Empty.AppImage", b"", 0o755),
@@ -231,9 +231,13 @@ class Installing(unittest.TestCase):
             with open(os.path.join(folder, name), "wb") as f:
                 f.write(data)
             os.chmod(os.path.join(folder, name), mode)
-        made = apps.adopt_appimages()
-        self.assertEqual([os.path.basename(m) for m in made], ["lumen-appimage-Good.desktop"])
-        self.assertEqual(apps.adopt_appimages(), [])                # once
+        path = lambda name: os.path.join(folder, name)
+        self.assertTrue(apps.adopt_appimage(path("Good.AppImage")).endswith("/lumen-appimage-Good.desktop"))
+        for name in ("Empty.AppImage", "Still.AppImage", "notes.txt"):     # not whole, may not run, not one
+            self.assertIsNone(apps.adopt_appimage(path(name)), name)
+        outside = self.file("Elsewhere.AppImage")
+        os.chmod(outside, 0o755)
+        self.assertIsNone(apps.adopt_appimage(outside))                    # only those of Applications
         apps.install_appimage(self.file("Good-2.0.AppImage"))      # another of the same name
         self.assertEqual(sorted(os.listdir(self.home.name + "/data/applications")),
                          ["lumen-appimage-Good-2.desktop", "lumen-appimage-Good.desktop"])

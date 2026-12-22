@@ -1,4 +1,4 @@
-import bz2, gzip, io, lzma, os, shutil, subprocess, tarfile, tempfile, unittest
+import bz2, gzip, io, lzma, os, shutil, subprocess, tarfile, tempfile, time, unittest
 from unittest import mock
 
 from gi.repository import Gio, GLib
@@ -286,6 +286,79 @@ class Changing(unittest.TestCase):
                 self.assertEqual(sorted(os.listdir(folder)),
                                  sorted(["edited.txt", "late.txt"] + ([] if name.startswith("t.tar") else ["pipe"])))
                 shutil.rmtree(folder)
+
+
+@unittest.skipUnless(SEVEN, "no 7z")
+class Copies(unittest.TestCase):
+    """The copies taken out to be opened, over restarts of the program and with encrypted archives."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.addCleanup(arc.passwords.clear)
+        self.cache, self.runtime = os.path.join(self.dir, "cache"), os.path.join(self.dir, "run")
+        for name, where in (("get_user_cache_dir", self.cache), ("get_user_runtime_dir", self.runtime)):
+            patch = mock.patch.object(GLib, name, return_value=where)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def restart(self):
+        for kept in (arc._opened, arc._copies, arc._cache):
+            kept.clear()
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def rewrite(self, uri, data):
+        path = Gio.File.new_for_uri(uri).get_path()
+        os.unlink(path)
+        make(path, {"x.txt": data})
+        arc.forget(uri)
+
+    def test_after_a_restart_an_old_copy_is_taken_out_again(self):
+        uri = make(os.path.join(self.dir, "a.zip"), {"x.txt": b"one"})
+        self.assertEqual(self.read(arc.open_copy(uri, "x.txt")), b"one")
+        self.rewrite(uri, b"two, longer")
+        self.restart()
+        self.assertEqual(self.read(arc.open_copy(uri, "x.txt")), b"two, longer")
+
+    def test_after_a_restart_an_edited_copy_is_kept(self):
+        uri = make(os.path.join(self.dir, "a.zip"), {"x.txt": b"one"})
+        copy = arc.open_copy(uri, "x.txt")
+        with open(copy, "wb") as f:
+            f.write(b"my edit")
+        os.utime(copy, ns=(1, 1))
+        self.restart()
+        self.assertEqual(self.read(arc.open_copy(uri, "x.txt")), b"my edit")
+
+    def test_what_was_encrypted_is_not_left_in_the_cache(self):
+        for name, hide in (("e.7z", True), ("e.zip", False)):
+            with self.subTest(name):
+                uri = make(os.path.join(self.dir, name), {"d/x.txt": b"secret"}, password="S", hide_names=hide)
+                arc.passwords[uri] = "S"
+                copy = arc.open_copy(uri, "d/x.txt")
+                self.assertEqual(self.read(copy), b"secret")
+                self.assertTrue(copy.startswith(self.runtime + os.sep), copy)
+
+    def test_an_archive_inside_an_encrypted_one_stays_out_of_the_cache(self):
+        inner = os.path.join(self.dir, "in.zip")
+        make(inner, {"x.txt": b"secret"})
+        uri = make(os.path.join(self.dir, "out.7z"), {"in.zip": self.read(inner)}, password="S")
+        arc.passwords[uri] = "S"
+        nested = arc.make_uri(uri, "in.zip")
+        copy = arc.open_copy(nested, "x.txt")
+        self.assertEqual(self.read(copy), b"secret")
+        self.assertTrue(copy.startswith(self.runtime + os.sep), copy)
+        for folder, _dirs, names in os.walk(self.cache):
+            self.assertEqual([n for n in names if n in ("x.txt", "in.zip")], [], folder)
+
+    def test_old_copies_are_cleaned_from_both_places(self):
+        uri = make(os.path.join(self.dir, "e.zip"), {"x.txt": b"s"}, password="S")
+        arc.passwords[uri] = "S"
+        copy = arc.open_copy(uri, "x.txt")
+        arc.clean_cache(now=time.time() + 2 * 86400)
+        self.assertFalse(os.path.exists(copy))
 
 
 class HardLinks(unittest.TestCase):

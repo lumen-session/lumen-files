@@ -407,9 +407,6 @@ class Tab(Gtk.Box):
         self.trashbar.set_reveal_child(in_trash(uri))     # below trash:/// too, as GVfs shows it
         self.recent = is_recent(uri)
         self._end_search()
-        if apps.is_apps(uri):
-            # AppImages copied in by hand join the start menu too; reading their icons takes a moment
-            threading.Thread(target=apps.adopt_appimages, daemon=True).start()
         here = Gio.File.new_for_uri(uri)
         select = list(select)
         if not select and old is not None:
@@ -767,6 +764,9 @@ class Tab(Gtk.Box):
                         [], self.get_display().get_app_launch_context())
                 else:
                     Gio.Subprocess.new(apps.run_argv(path), Gio.SubprocessFlags.NONE)
+                    # one copied in by hand joins the start menu now that it was asked to run, never just for
+                    # being there; reading its icon takes a moment
+                    threading.Thread(target=apps.adopt_appimage, args=(path,), daemon=True).start()
             except (GLib.Error, TypeError) as e:
                 self.say(_("“%(name)s” could not be opened: %(error)s") %
                          {"name": label(entry.title or entry.name), "error": getattr(e, "message", e)})
