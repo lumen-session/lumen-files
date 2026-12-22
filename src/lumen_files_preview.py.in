@@ -44,7 +44,7 @@ def mpv_command(path, xid, fd=IPC_FD):
     return ["mpv", "--no-config", "--load-scripts=no", "--ytdl=no", "--access-references=no", "--no-terminal",
             "--wid=%d" % xid, "--keep-open=yes", "--input-ipc-client=fd://%d" % fd, "--input-cursor=no",
             "--input-default-bindings=no", "--input-vo-keyboard=no", "--osc=no", "--osd-level=0",
-            "--hwdec=auto-safe", "--background-color=#000000", "--", path]
+            "--hwdec=auto-safe", "--", path]
 
 
 def mpv_argv(path, xid, fd=IPC_FD):

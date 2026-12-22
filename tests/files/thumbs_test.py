@@ -84,6 +84,11 @@ class MpvCommand(unittest.TestCase):
             self.assertIn(flag, argv)
         self.assertFalse([a for a in argv if a.startswith("--input-ipc-server")])
 
+    def test_no_option_that_old_mpv_refuses(self):
+        # mpv 0.37 (Ubuntu 24.04) exits on --background-color, which is from 0.38; black is its default
+        argv = mpv_command("/v/a.mp4", 1, 3)
+        self.assertEqual([a for a in argv if a.startswith("--background")], [])
+
     def test_nothing_but_the_file_is_opened(self):
         # a "video" that is a playlist or an EDL must not make mpv fetch what it names
         argv = mpv_command("/v/evil.mp4", 1, 3)
