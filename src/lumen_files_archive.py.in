@@ -332,6 +332,22 @@ def cache_root():
     return os.path.join(GLib.get_user_cache_dir(), "lumen-files", "archives")
 
 
+def secret_root():
+    """Where what comes out of an encrypted archive goes: the session's runtime folder, gone at logout."""
+    return os.path.join(GLib.get_user_runtime_dir(), "lumen-files", "archives")
+
+
+def _secret(archive_uri):
+    """The archive is encrypted, or is inside one that is."""
+    split = split_uri(archive_uri)
+    return (archive_uri in passwords or (split is not None and _secret(split[0]))
+            or listing(archive_uri).encrypted)
+
+
+def _root_for(archive_uri):
+    return secret_root() if _secret(archive_uri) else cache_root()
+
+
 def key_of(archive_uri):
     return hashlib.sha1(archive_uri.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
@@ -345,7 +361,7 @@ def local_path(archive_uri, cancellable=None):
             raise Unreadable(_("Only archives on this computer can be opened"))
         return path
     outer, inner = split
-    folder = os.path.join(cache_root(), "nested", key_of(archive_uri))
+    folder = os.path.join(_root_for(outer), "nested", key_of(archive_uri))
     dest = os.path.join(folder, os.path.basename(inner) or "archive")
     source = local_path(outer, cancellable)
     stamp = _stamp(source)
@@ -610,7 +626,7 @@ def open_copy(archive_uri, inner, cancellable=None):
     inner = _clean(inner)
     if ".." in inner.split("/"):
         raise ValueError(_("This archive is refused: something in it would be written outside its folder"))
-    dest = os.path.join(cache_root(), key_of(archive_uri), inner)
+    dest = os.path.join(_root_for(archive_uri), key_of(archive_uri), inner)
     stamp = _stamp(local_path(archive_uri, cancellable))
     if os.path.lexists(dest) and (_opened.get((archive_uri, inner)) == stamp or copy_changed(dest)):
         return dest         # as it is in the archive still, or edited: never taken out over edits
@@ -634,10 +650,24 @@ def open_copy(archive_uri, inner, cancellable=None):
 _copies = {}    # a copy's path -> its mtime (ns) when taken out, or when its changes were put back or let go
 
 
+def _record(path):
+    """Where a copy's mtime is also written, so that after a restart an old copy is not taken for an edited one."""
+    root = secret_root() if path.startswith(secret_root() + os.sep) else cache_root()
+    key, _sep, inner = os.path.relpath(path, root).partition(os.sep)
+    return os.path.join(root, key + ".d", key_of(inner))
+
+
 def copy_changed(path):
     """Whether the copy at path was changed since it was taken out (or settled): an edit, not a fresh copy."""
+    known = _copies.get(path)
+    if known is None:
+        try:
+            with open(_record(path)) as f:
+                known = int(f.read())
+        except (OSError, ValueError):
+            pass            # nothing says it is as it was taken out: it may be an edit
     try:
-        return os.stat(path).st_mtime_ns != _copies.get(path)
+        return os.stat(path).st_mtime_ns != known
     except OSError:
         return False
 
@@ -648,26 +678,34 @@ def copy_settled(path):
         _copies[path] = os.stat(path).st_mtime_ns
     except OSError:
         _copies.pop(path, None)
+        return
+    try:
+        record = _record(path)
+        os.makedirs(os.path.dirname(record), mode=0o700, exist_ok=True)
+        with open(record, "w") as f:
+            f.write(str(_copies[path]))
+    except OSError:
+        pass
 
 
 def clean_cache(now=None):
     """Remove the copies taken out more than a day before now."""
     now = time.time() if now is None else now
-    root = cache_root()
-    for folder in (root, os.path.join(root, "nested")):
-        try:
-            names = os.listdir(folder)
-        except OSError:
-            continue
-        for name in names:
-            path = os.path.join(folder, name)
-            if name == "nested" and folder == root:
-                continue
+    for root in (cache_root(), secret_root()):
+        for folder in (root, os.path.join(root, "nested")):
             try:
-                if os.path.isdir(path) and os.lstat(path).st_mtime < now - 86400:
-                    shutil.rmtree(path, ignore_errors=True)
+                names = os.listdir(folder)
             except OSError:
-                pass
+                continue
+            for name in names:
+                path = os.path.join(folder, name)
+                if name == "nested" and folder == root:
+                    continue
+                try:
+                    if os.path.isdir(path) and os.lstat(path).st_mtime < now - 86400:
+                        shutil.rmtree(path, ignore_errors=True)
+                except OSError:
+                    pass
 
 
 # ---- changing an archive: always on a copy beside it, which then takes its place
