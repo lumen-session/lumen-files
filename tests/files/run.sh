@@ -34,6 +34,9 @@ fi
 # the unit tests too, away from the user's display and bus
 DISPLAY= PYTHONPATH=$PREFIX/share/lumen-wm PYTHONDONTWRITEBYTECODE=1 LANGUAGE=en \
     python3 -m unittest discover -s "$(dirname "$0")" -p '*_test.py' || exit 1
+# on that display, whatever session it is run from
+unset WAYLAND_DISPLAY
+export GDK_BACKEND=x11
 export DISPLAY=${DISP:-:93} LC_ALL=C.UTF-8 LANGUAGE=es
 WORK=$(mktemp -d)
 # stand-in mpvs that outlive the window too
@@ -76,6 +79,7 @@ printf '%s\n' "\$@" >"$WORK/opened"
 END
 cat >"$WORK/bin/lumen-terminal" <<END
 #!/bin/sh
+echo "\$*" >"$WORK/lumen-terminal.args"
 pwd >"$WORK/lumen-terminal"
 END
 chmod +x "$WORK/bin/lumen-terminal" "$WORK/bin/x-terminal-emulator" "$WORK/bin/lumen-wallpaper" "$WORK/bin/lumen-test-open"
@@ -192,9 +196,16 @@ python3 -c 'import os, sys
 for i in range(20000):
     open(os.path.join(sys.argv[1], "f%05d.txt" % i), "w").close()' "$D/many"
 
-Xvfb "$DISPLAY" -screen 0 1280x900x24 >/dev/null 2>&1 &
+# -noreset: it would start afresh, taking Lumen with it, when the last of the tests before leaves
+Xvfb "$DISPLAY" -noreset -screen 0 1280x900x24 >/dev/null 2>&1 &
 until_ xdotool getdisplaygeometry >/dev/null 2>&1 ||
     { echo "Bail out! no X server"; exit 2; }
+# those that need one
+for t in busy eject; do
+    (cd "$(dirname "$0")" && LUMEN_PREFIX=$PREFIX PYTHONDONTWRITEBYTECODE=1 LANGUAGE=en \
+        python3 "${t}_test.py" 2>"$WORK/unit") || { cat "$WORK/unit"; false; }
+    ok $? "${t}_test.py"
+done
 "$PREFIX/bin/lumen-wm" --sm-disable >/dev/null 2>&1 &
 until_ xdotool search --class lumen >/dev/null 2>&1
 sleep 1
@@ -232,6 +243,34 @@ key alt+Right
 until_ at "$D/sub"; ok $? "Alt+Right forward again"
 key alt+Up
 until_ at "$D"; ok $? "Alt+Up to the folder above"
+
+# a click beside the path's steps, or on the last, has it to copy or edit
+W=$(xdotool search --onlyvisible --classname '^lumen-files$' | head -1)
+WIDTH=$(xdotool getwindowgeometry --shell "$W" | sed -n 's/^WIDTH=//p')
+path_copied() {
+    printf none | xclip -i -selection clipboard
+    key ctrl+c
+    [ "$(xclip -o -selection clipboard)" = "$1" ]
+}
+xdotool mousemove --window "$W" $((WIDTH - 180)) 22 click 1; sleep 0.5
+path_copied "$D"; ok $? "a click beside the path shows it as text, all of it selected"
+xdotool type --delay 20 "$D/sub"; key Return
+until_ at "$D/sub"; ok $? "to type another"
+xdotool mousemove --window "$W" $((WIDTH - 180)) 22 click 1; sleep 0.5
+xterm -T other -geometry 20x5+0+400 & XT=$!
+until_ xdotool search --onlyvisible --name '^other$' >/dev/null 2>&1
+xdotool windowactivate --sync "$(xdotool search --onlyvisible --name '^other$' | head -1)"; sleep 0.3
+kill $XT; wait $XT 2>/dev/null
+xdotool windowactivate --sync "$W"; sleep 0.3
+path_copied "$D/sub"; ok $? "it stays while another window is used"
+xdotool mousemove --window "$W" $((WIDTH - 60)) 400 click 1; sleep 0.5
+! path_copied "$D/sub"; ok $? "but not once the files are clicked"
+xdotool mousemove --window "$W" $((WIDTH - 180)) 22 click 1; sleep 0.5
+path_copied "$D/sub"
+key Escape
+! path_copied "$D/sub"; ok $? "Escape leaves it"
+xdotool key --clearmodifiers alt+Up
+until_ at "$D"
 
 # typing searches; Enter opens what it finds first, and a hidden folder is
 # found only when hidden files are shown
@@ -938,6 +977,7 @@ until_ wins 1
 took=$(( ($(date +%s%N) - start) / 1000000 ))
 wins 1 && [ "$took" -lt 1000 ]
 ok $? "while a search finds 11 000 files, Ctrl+N answers ($took ms)"
+until_ eval '[ "$(xdotool getactivewindow 2>/dev/null)" != "$W1" ]'      # it is there before it has the focus
 key ctrl+w; until_ wins 0
 xdotool windowactivate --sync "$W1"
 until_ eval 'state message | grep -q "primeros 5000 encontrados"'; ok $? "it stops at the first 5000, saying so"
@@ -1075,6 +1115,10 @@ sleep 1; pick pic; act wallpaper
 until_ grep -q -x "$MN/in/pic.png" "$WORK/wallpaper"; ok $? "Set as Wallpaper runs lumen-wallpaper with its path"
 act open-terminal
 until_ grep -q -x "$MN/in" "$WORK/lumen-terminal"; ok $? "Open Terminal Here opens lumen-terminal in the folder"
+printf '#!/bin/sh\n' >"$WORK/bin/claude"; chmod +x "$WORK/bin/claude"; rm "$WORK/lumen-terminal"
+act open-claude
+until_ grep -q -x -- "-x $WORK/bin/claude" "$WORK/lumen-terminal.args" && grep -q -x "$MN/in" "$WORK/lumen-terminal"
+ok $? "Open in Claude Code runs it there in the terminal"
 pick @two; key ctrl+i
 until_ dialog Propiedades; ok $? "Ctrl+I shows its properties"
 xdotool windowactivate --sync "$(xdotool search --onlyvisible --name Propiedades | head -1)"; key Escape
