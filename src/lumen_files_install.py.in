@@ -9,6 +9,7 @@ from gi.repository import Gio, GLib, Gtk
 
 import lumen_aur as aur
 import lumen_files_apps as apps
+from lumen_busy import apart
 from lumen_files_view import label
 
 try:
@@ -172,12 +173,8 @@ class Install(Gtk.Dialog):
         self.spinner.start()
         self._say(_("Installing…"))
         if self.kind == "appimage":
-            try:
-                self._finished([apps.install_appimage(self.path)])
-            except apps.BadAppImage as e:
-                self._failed(appimage_problem(e.reason))
-            except OSError as e:
-                self._failed(e.strerror or str(e))
+            # from another disk it is copied; not a daemon, so that quitting leaves none half copied
+            threading.Thread(target=self._move).start()
             return
         for b in self.options + [self.allow]:
             b.set_sensitive(False)
@@ -189,6 +186,20 @@ class Install(Gtk.Dialog):
             self._failed(e.message)
             return
         process.communicate_async(None, None, self._installed)
+
+    def _move(self):
+        try:
+            answer = [apps.install_appimage(self.path)], None
+        except apps.BadAppImage as e:
+            answer = None, appimage_problem(e.reason)
+        except Exception as e:      # noqa: BLE001 (whatever it was, it is said)
+            answer = None, getattr(e, "strerror", None) or str(e)
+        GLib.idle_add(self._moved, *answer)
+
+    def _moved(self, uris, why):
+        if not self.gone:
+            self._failed(why) if why is not None else self._finished(uris)
+        return False
 
     def _installed(self, process, result):
         try:
@@ -233,13 +244,15 @@ class Install(Gtk.Dialog):
 
 
 class Uninstall(Gtk.Dialog):
-    """Asks, uninstalls the package an application in the Applications folder belongs to, and calls done()."""
+    """Asks, uninstalls the package an application in the Applications folder belongs to, and calls done(). find() gives the
+    package, away from the window as it takes a while; if there is none it closes, and calls other()."""
 
-    def __init__(self, parent, name, package, done):
+    def __init__(self, parent, name, find, done, other):
         super().__init__(title=_("Uninstall"), transient_for=parent)
         self.get_style_context().add_class("files-dialog")
         self.set_resizable(False)
-        self.package, self.done, self.busy = package, done, False
+        self.package, self.done, self.other, self.busy, self.gone = None, done, other, False, False
+        self.connect("destroy", lambda *_a: setattr(self, "gone", True))
         box = self.get_content_area()
         box.set_spacing(8)
         box.set_border_width(16)
@@ -247,11 +260,8 @@ class Uninstall(Gtk.Dialog):
         title.set_markup('<span size="x-large" weight="bold">%s</span>' %
                          GLib.markup_escape_text(_("Uninstall “%s”?") % label(name)))
         box.pack_start(title, False, False, 0)
-        also = [n for n in apps.removed_with(package)[1:]]
-        text = _("The package “%s” will be removed from the system, as administrator.") % package
-        if also:
-            text += "\n" + _("It also removes what needs it: %s.") % ", ".join(also)
-        box.pack_start(Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=60), False, False, 0)
+        self.about = Gtk.Label(xalign=0, wrap=True, max_width_chars=60, no_show_all=True)
+        box.pack_start(self.about, False, False, 0)
         self.spinner = Gtk.Spinner(no_show_all=True)
         self.status = Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True, no_show_all=True)
         box.pack_start(self.spinner, False, False, 0)
@@ -263,6 +273,40 @@ class Uninstall(Gtk.Dialog):
         self.connect("response", self._response)
         self.connect("delete-event", lambda *_a: self.busy)
         box.show_all()
+        self._working(_("Looking at what it removes…"))
+
+        def look():
+            package = find()
+            return package, apps.removed_with(package)[1:] if package else []
+        apart(look, self._looked)
+
+    def _looked(self, found, error):
+        if self.gone:
+            return
+        if error:
+            self._failed(getattr(error, "strerror", None) or str(error))
+            return
+        self.package, also = found
+        if self.package is None:
+            self.destroy()
+            self.other()
+            return
+        text = _("The package “%s” will be removed from the system, as administrator.") % self.package
+        if also:
+            text += "\n" + _("It also removes what needs it: %s.") % ", ".join(also)
+        self.about.set_text(text)
+        self.about.show()
+        self.spinner.stop()
+        self.spinner.hide()
+        self.status.hide()
+        self.accept.set_sensitive(True)
+
+    def _working(self, text):
+        self.accept.set_sensitive(False)
+        self.spinner.show()
+        self.spinner.start()
+        self.status.set_text(text)
+        self.status.show()
 
     def _response(self, dialog, r):
         if r != Gtk.ResponseType.OK:
@@ -270,12 +314,8 @@ class Uninstall(Gtk.Dialog):
                 self.destroy()
             return
         self.busy = True
-        self.accept.set_sensitive(False)
         self.cancel.set_sensitive(False)
-        self.spinner.show()
-        self.spinner.start()
-        self.status.set_text(_("Uninstalling…"))
-        self.status.show()
+        self._working(_("Uninstalling…"))
         try:
             process = Gio.Subprocess.new(apps.remove_command(self.package), Gio.SubprocessFlags.STDOUT_PIPE |
                                          Gio.SubprocessFlags.STDERR_MERGE)

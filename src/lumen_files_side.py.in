@@ -10,6 +10,8 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk
 import lumen_files_icons as icons
 from lumen_files_view import FileView, Spring, drop_plan, label
 
+from lumen_busy import SOON
+
 _translation = gettext.translation("@domain@", "@localedir@", fallback=True)
 _, C_ = _translation.gettext, _translation.pgettext
 
@@ -101,6 +103,21 @@ class Place:
         self.volume, self.mount = volume, mount
         self.button = None
 
+    def key(self):
+        """What it is known by while it is mounted and unmounted, when its URI comes and goes."""
+        return self.volume or self.uri
+
+    def ejectable(self):
+        """Whether it is one to take out: a stick, a card, a USB disk, a phone or a server's folder, while it is in use
+        here. Not the disks inside the computer."""
+        v, m = self.volume, self.mount
+        if m is None:
+            return False
+        if m.can_eject() or v is not None and v.can_eject():
+            return True
+        drive = v.get_drive() if v is not None else m.get_drive()
+        return m.can_unmount() and (drive is None or drive.is_removable() or drive.is_media_removable())
+
 
 class Sidebar(Gtk.Box):
     """on_open(uri, new_window) opens a place; on_error(text) tells what went wrong."""
@@ -114,6 +131,8 @@ class Sidebar(Gtk.Box):
         self._spring, self._over, self._got = Spring(), None, (None, None)
         self.get_style_context().add_class("side")
         self.places = []
+        self.working = {}           # Place.key() of a drive being mounted, unmounted or ejected -> what is told
+        self.gone = False
         self.current = None
         self._pending = 0
         self._size, self._resize = 0, 0
@@ -141,6 +160,7 @@ class Sidebar(Gtk.Box):
         self.rebuild()
 
     def _destroyed(self, *_):
+        self.gone = True
         for s in self._signals:
             self.volumes.disconnect(s)
         self._signals = []
@@ -272,6 +292,8 @@ class Sidebar(Gtk.Box):
         return places, drives
 
     def rebuild(self):
+        if self.gone:       # what a drive was doing ended after the window did
+            return
         for child in self.inner.get_children():
             child.destroy()
         places, drives = self._gather()
@@ -279,7 +301,9 @@ class Sidebar(Gtk.Box):
             self.inner.pack_start(self._button(p), False, False, 0)
         self.inner.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
         for p in drives:
-            self.inner.pack_start(self._button(p), False, False, 0)
+            b = self._button(p)
+            marked = p.ejectable() or p.key() in self.working
+            self.inner.pack_start(self._with_mark(p, b) if marked else b, False, False, 0)
         self.places = places + drives
         for p in self.places:
             self._sized(p.button)
@@ -316,6 +340,25 @@ class Sidebar(Gtk.Box):
             b.connect("drag-drop", self._drop_place, place)
             b.connect("drag-data-received", self._received_place, place)
         return b
+
+    def _with_mark(self, place, button):
+        """The drive with a small button on its corner to take it out; while something is done with it, a spinner."""
+        over = Gtk.Overlay()
+        over.add(button)
+        if place.key() in self.working:
+            mark = Gtk.Spinner(active=True, tooltip_text=self.working[place.key()])
+            button.set_sensitive(False)
+        else:
+            mark = Gtk.Button(can_focus=False, relief=Gtk.ReliefStyle.NONE, tooltip_text=_("Eject “%s”") % place.tip)
+            mark.add(Gtk.Image.new_from_icon_name("media-eject-symbolic", Gtk.IconSize.MENU))
+            mark.get_child().set_pixel_size(11)
+            mark.connect("clicked", lambda _b: self._take_out(place))
+        mark.get_style_context().add_class("eject")
+        mark.set_halign(Gtk.Align.END)
+        mark.set_valign(Gtk.Align.END)
+        over.add_overlay(mark)
+        place.eject = mark
+        return over
 
     # ---- files held over a place, or dropped on it
 
@@ -421,12 +464,17 @@ class Sidebar(Gtk.Box):
             menu.append(Gtk.SeparatorMenuItem())
             item(_("Remove bookmark"), lambda: self.remove_bookmark(place.uri))
         v, m = place.volume, place.mount
-        if v is not None and m is None and v.can_mount():
+        busy = place.key() in self.working
+        if v is not None and m is None and v.can_mount() and not busy:
             item(_("Mount"), lambda: self._mount(place, None))
-        if m is not None and m.can_unmount():
-            item(_("Unmount"), lambda: self._unmount(m))
-        if (m is not None and m.can_eject()) or (v is not None and v.can_eject()):
-            item(_("Eject"), lambda: self._eject(place))
+        if busy:
+            pass
+        elif place.ejectable():
+            item(_("Eject"), lambda: self._take_out(place))
+        elif m is not None and m.can_unmount():
+            item(_("Unmount"), lambda: self._unmount(place))
+        elif v is not None and v.can_eject():
+            item(_("Eject"), lambda: self._take_out(place))
         menu.show_all()
         menu.attach_to_widget(self.get_toplevel(), None)     # its style, not the sidebar's
         menu.connect("deactivate", lambda *_: GLib.idle_add(menu.destroy))
@@ -446,42 +494,79 @@ class Sidebar(Gtk.Box):
         if not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED):
             self.on_error(text % {"error": label(e.message)})
 
+    def _work(self, place, text, soon=0):
+        """The drive is being worked on, which shows in soon ms; False if it was already."""
+        if place.key() in self.working:
+            return False
+        self.working[place.key()] = text
+        GLib.timeout_add(soon, lambda: self.rebuild() and False)     # not while its button is being clicked
+        return True
+
+    def _worked(self, place):
+        self.working.pop(place.key(), None)
+        self.rebuild()
+
     def _mount(self, place, new_window):
         """Mount a volume, and open it after unless new_window is None."""
         def done(volume, result):
+            self._worked(place)
             try:
                 volume.mount_finish(result)
             except GLib.Error as e:
                 self._failed(e, _("It could not be mounted: %(error)s"))
                 return
             m = volume.get_mount()
-            if m is not None and new_window is not None:
+            if m is not None and new_window is not None and not self.gone:
                 self.on_open(m.get_root().get_uri(), new_window)
-        place.volume.mount(Gio.MountMountFlags.NONE, self._operation(), None, done)
+        if self._work(place, _("Mounting “%s”…") % place.tip, SOON):
+            place.volume.mount(Gio.MountMountFlags.NONE, self._operation(), None, done)
 
-    def _unmount(self, mount):
+    def _unmount(self, place):
         def done(m, result):
+            self._worked(place)
             try:
                 m.unmount_with_operation_finish(result)
             except GLib.Error as e:
                 self._failed(e, _("It could not be unmounted: %(error)s"))
-        mount.unmount_with_operation(Gio.MountUnmountFlags.NONE, self._operation(), None, done)
+        if self._work(place, _("Unmounting “%s”…") % place.tip, SOON):
+            place.mount.unmount_with_operation(Gio.MountUnmountFlags.NONE, self._operation(), None, done)
 
-    def _eject(self, place):
-        what = place.mount if place.mount is not None and place.mount.can_eject() else place.volume
+    def _take_out(self, place):
+        """Eject the drive or, one that cannot be (USB disks), unmount it: then what was being written is on it. The window
+        that shows it goes elsewhere first, and it is said when it can be unplugged."""
+        if not self._work(place, _("Finishing what is being written: do not unplug it yet")):
+            return
+        m, v, uri = place.mount, place.volume, place.uri
+        ejects = m is not None and m.can_eject() or v is not None and v.can_eject()
+        what = m if m is not None and (m.can_eject() or not ejects) else v
+        drive = (v or m).get_drive()
+        if uri and self.current and _inside(self.current, uri):
+            self.on_open(Gio.File.new_for_path(GLib.get_home_dir()).get_uri(), False)
 
         def done(w, result):
+            self._worked(place)
             try:
-                w.eject_with_operation_finish(result)
+                (w.eject_with_operation_finish if ejects else w.unmount_with_operation_finish)(result)
             except GLib.Error as e:
                 self._failed(e, _("It could not be ejected: %(error)s"))
-        what.eject_with_operation(Gio.MountUnmountFlags.NONE, self._operation(), None, done)
+            else:
+                others = [o for o in drive.get_volumes() or () if o != v and o.get_mount() is not None] if drive else []
+                self.on_error(_("“%s” was ejected. Its drive still has others in use: eject them before unplugging it.") %
+                              place.tip if others else _("“%s” can be unplugged now.") % place.tip)
+
+        start = what.eject_with_operation if ejects else what.unmount_with_operation
+        start(Gio.MountUnmountFlags.NONE, self._operation(), None, done)
 
     def _dropped(self, widget, context, x, y, data, info, time):
         for uri in data.get_uris() or ():
             f = Gio.File.new_for_uri(uri)
             if f.query_file_type(Gio.FileQueryInfoFlags.NONE, None) == Gio.FileType.DIRECTORY:
                 self.add_bookmark(uri)
+
+
+def _inside(uri, root):
+    f, top = Gio.File.new_for_uri(uri), Gio.File.new_for_uri(root)
+    return f.equal(top) or f.has_prefix(top)
 
 
 def _labels(widget):

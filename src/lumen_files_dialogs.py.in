@@ -25,7 +25,8 @@ GNOME = "x-special/gnome-copied-files"     # also what Thunar and Caja read and 
 URIS = "text/uri-list"
 TEXT = "UTF8_STRING"
 _TARGETS = (GNOME, URIS, TEXT, "text/plain;charset=utf-8")
-_SHOW_AFTER = 0.4       # seconds an operation runs before its progress shows
+_SHOW_AFTER = 0.15      # seconds an operation runs before its progress shows
+_SHOW_FOR = 0.5         # and that it is shown at least, not to flicker
 
 
 # ---- names
@@ -743,28 +744,53 @@ class Progress(Gtk.Revealer):
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.box.get_style_context().add_class("progress")
         self.add(self.box)
-        self.rows = {}
+        self.rows, self._timer = {}, 0
         self._ids = [jobs.connect("changed", lambda *_a: self.update()),
                      jobs.connect("progress", lambda *_a: self.update())]
-        self.connect("destroy", lambda *_a: [jobs.disconnect(i) for i in self._ids])
+        self.connect("destroy", self._destroyed)
+
+    def _destroyed(self, *_a):
+        for i in self._ids:
+            self.jobs.disconnect(i)
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+
+    def _again(self):
+        self._timer = 0
+        self.update()
+        return False
 
     def update(self):
         now = time.monotonic()
         shown = [j for j in self.jobs.running if now - j.started >= _SHOW_AFTER or j.dialog is not None]
-        for job in list(self.rows):
-            if job not in shown:
+        # when to look again: what is to show soon, and what ended but has only just shown
+        soon = [_SHOW_AFTER - (now - j.started) for j in self.jobs.running if j not in shown]
+        for job, (row, *_parts, since) in list(self.rows.items()):
+            if job in shown:
+                continue
+            left = _SHOW_FOR - (now - since)
+            if left > 0 and not job.cancellable.is_cancelled():
+                row.set_sensitive(False)
+                soon.append(left)
+            else:
                 self.rows.pop(job)[0].destroy()
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        if soon:
+            self._timer = GLib.timeout_add(int(max(min(soon), 0) * 1000) + 1, self._again)
         for job in shown:
             if job not in self.rows:
-                self.rows[job] = self._row(job)
-            row, title, bar, text = self.rows[job]
+                self.rows[job] = (*self._row(job), now)
+            _row, title, bar, text, _since = self.rows[job]
             title.set_text(job.title)
             text.set_text(job.describe())
             if job.total and not job.waiting:
                 bar.set_fraction(min(job.done / job.total, 1.0))
             else:
                 bar.pulse()
-        self.set_reveal_child(bool(shown))
+        self.set_reveal_child(bool(self.rows))
 
     def _row(self, job):
         row = Gtk.Box(spacing=10)
