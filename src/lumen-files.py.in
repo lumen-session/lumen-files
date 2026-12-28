@@ -21,7 +21,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 import lumen_files_archive as arc
-from lumen_theme import theme
+from lumen_theme import theme, watch_glass
 from lumen_files_dbus import Default, FileManager1, folders_to_show, items_to_show
 from lumen_files_dialogs import Jobs, Properties
 from lumen_files_model import Prefs
@@ -53,6 +53,15 @@ class Files(Gtk.Application):
         self.colours = theme()
         css = Gtk.CssProvider()
         css.load_from_data((CSS % self.colours).encode())
+
+        def see_through(now):
+            for key in ("glass", "letters", "shade"):
+                self.colours[key] = now[key]    # the views paint with it
+            css.load_from_data((CSS % self.colours).encode())
+            for w in self.get_windows():
+                w.queue_draw()
+
+        self.glass = watch_glass(see_through)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 900)
         self.prefs = Prefs()
         self.jobs = Jobs(self)
