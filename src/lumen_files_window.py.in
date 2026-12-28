@@ -6,6 +6,7 @@ from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
 import lumen_files_apps as apps
 import lumen_files_archive as arc
+from lumen_busy import Spin, apart, pressed
 from lumen_files_install import BuildAur, Install, Uninstall
 from lumen_files_dialogs import (BatchRename, Progress, Properties, archive_name, compress_dialog, name_dialog,
                                  name_problems)
@@ -38,9 +39,13 @@ window.files.translucent { background: transparent; }
 .files .side button.size4 { padding: 2px; min-width: 0; min-height: 0; }
 .files .side button.size5 { padding: 1px; min-width: 0; min-height: 0; }
 .files .side button.size6 { padding: 0px; min-width: 0; min-height: 0; }
-.files .side button.current { background: alpha(%(accent)s,.2); }
+.files .side button.current { background-color: alpha(%(accent)s,.2); }
 .files .side button.target { background: alpha(%(accent)s,.45); }
 .files .side button.current image { color: %(accent)s; }
+.files .side button.eject { padding: 2px; min-width: 0; min-height: 0; border-radius: 9px; background: %(bg)s;
+  border: 1px solid alpha(%(fg)s,.25); }
+.files .side button.eject:hover { background-color: %(accent)s; color: %(bg)s; }
+.files .side button.eject:hover image { color: %(bg)s; }
 .files .side separator { background: alpha(%(fg)s,.15); min-height: 1px; margin: 6px 10px; }
 .files .side:drop(active) { box-shadow: inset 0 0 0 2px %(accent)s; }
 menu.files-menu { background: %(bg)s; color: %(fg)s; border: 1px solid %(border)s; padding: 4px 0; }
@@ -49,13 +54,17 @@ menu.files-menu { background: %(bg)s; color: %(fg)s; border: 1px solid %(border)
 .files-menu menuitem:hover { background: alpha(%(fg)s,.09); }
 .files-menu separator { background: alpha(%(fg)s,.12); min-height: 1px; margin: 4px 0; }
 .files label { color: %(fg)s; text-shadow: none; }
+.files.translucent label { text-shadow: %(shade)s; }
+.files.translucent image { -gtk-icon-shadow: %(shade)s; }
+.files.translucent .titlebar label { text-shadow: none; }
+.files.translucent .titlebar image { -gtk-icon-shadow: none; }
 .files .toolbar { padding: 6px 8px; border-bottom: 1px solid alpha(%(fg)s,.1); background: %(bg)s; }
 .files button { background: none; border: none; box-shadow: none; color: %(fg)s; border-radius: 8px;
   padding: 5px 8px; -gtk-icon-shadow: none; outline: none; min-height: 0; min-width: 0; }
 .files button:hover { background: alpha(%(fg)s,.09); }
 .files button:checked, .files button:active { background: alpha(%(fg)s,.14); }
-.files button:disabled image, .files button:disabled label { color: alpha(%(fg)s,.3); }
 .files button image { color: %(fg)s; }
+.files button:disabled image, .files button:disabled label { color: mix(%(bg)s,%(fg)s,.5); }
 /* each step is drawn as a chevron (_crumb); the margin lets the next fit into its point */
 .files .path button { padding: 4px 16px 4px 23px; margin-left: -7px; }
 .files .path button:first-child { padding-left: 10px; margin-left: 0; }
@@ -70,7 +79,7 @@ menu.files-menu { background: %(bg)s; color: %(fg)s; border: 1px solid %(border)
 .files .searchbar { padding: 6px 12px; border-bottom: 1px solid alpha(%(fg)s,.08); }
 .files .trashbar { background: alpha(%(fg)s,.05); padding: 4px 12px; border-bottom: 1px solid alpha(%(fg)s,.08); }
 .files.translucent notebook, .files.translucent notebook stack { background: transparent; }
-.files.translucent scrollbar { background: alpha(%(bg)s,.75); }
+.files.translucent scrollbar { background: alpha(%(bg)s,%(glass)s); }
 .files.translucent .message { background-color: %(bg)s;
   background-image: linear-gradient(alpha(%(accent)s,.18), alpha(%(accent)s,.18)); }
 .files.translucent .searchbar { background: %(bg)s; }
@@ -87,10 +96,10 @@ menu.files-menu { background: %(bg)s; color: %(fg)s; border: 1px solid %(border)
 .files-dialog button label { color: %(fg)s; }
 .files-dialog button:hover { background: alpha(%(fg)s,.14); }
 .files-dialog button:focus { box-shadow: inset 0 0 0 2px %(accent)s; }
-.files-dialog button.suggested-action { background: %(accent)s; }
+.files-dialog button.suggested-action { background: %(accent)s; color: %(on)s; }
 .files-dialog button.suggested-action label { color: %(on)s; }
-.files-dialog button:disabled label { color: alpha(%(fg)s,.35); }
-.files-dialog button.suggested-action:disabled { background: alpha(%(fg)s,.08); }
+.files-dialog button:disabled label { color: mix(%(bg)s,%(fg)s,.6); }
+.files-dialog button.suggested-action:disabled { background: mix(%(bg)s,%(fg)s,.08); }
 .files-dialog entry { background: alpha(%(fg)s,.07); color: %(fg)s; caret-color: %(accent)s;
   border: 1px solid %(accent)s; border-radius: 8px; padding: 4px 10px; box-shadow: none; }
 .files-dialog entry selection { background: %(accent)s; color: %(on)s; }
@@ -109,8 +118,10 @@ window.preview { background: %(bg)s; }
 .preview textview, .preview textview text { background: %(bg)s; color: %(fg)s; }
 .preview .foot { padding: 6px 12px; border-top: 1px solid alpha(%(fg)s,.1); background: %(bg)s; }
 .preview .foot label { opacity: .75; }
-.preview spinner { color: %(accent)s; }
-"""
+.preview .foot button { background: alpha(%(fg)s,.08); border: none; box-shadow: none; color: %(fg)s; border-radius: 8px;
+  padding: 6px 14px; text-shadow: none; }
+.preview spinner, .files spinner { color: %(accent)s; }
+""" + "".join(pressed(where) for where in (".files", ".files .side", ".files-dialog", ".preview .foot"))
 
 _SORTS = (("name", _("Name")), ("mtime", _("Modified")), ("created", _("Created")), ("size", _("Size")),
           ("type", _("Type")))
@@ -118,6 +129,9 @@ _GROUPS = (("none", _("Don't group")), ("type", _("Type")), ("date", _("Date")),
 _REFRESH_MIN = 150      # ms between redraws of a folder that is still being listed, at least
 _OPEN_WITH_MAX = 12     # applications listed in "Open With"
 _FOUND_MAX = 5000       # files found that are shown, at most: more would only slow the window
+_SLOW = 150             # ms that a folder may take to show something before it is said that it is being read
+_DOING = 300            # ms that something goes on before the message bar tells of it
+_OPENING = 5000         # ms that an application is waited for, if none shows
 _ENTER = 1.0            # seconds that Enter, pressed before anything was found, waits for something
 
 
@@ -125,6 +139,14 @@ def terminal():
     """The command that opens a terminal in the folder it is run in, or None."""
     path = apps.terminal()[0]
     return [path] if path else None
+
+
+def claude():
+    """The command that runs Claude Code in a terminal, in the folder it is run in; None without the one or the other."""
+    path, flag = apps.terminal()
+    # where its installer leaves it, for a session whose PATH does not have it
+    program = shutil.which("claude") or shutil.which(os.path.expanduser("~/.local/bin/claude"))
+    return [path] + ([flag] if flag else []) + [program] if path and program else None
 
 
 def _menu_text(text):
@@ -285,6 +307,47 @@ class Recent:
                 pass
 
 
+class Doing:
+    """Something asked for in a tab that may take a while: the pointer says so at once and, if it goes on, the message bar
+    says text, until end()."""
+
+    def __init__(self, tab, text):
+        self.tab, self.text = tab, text
+        self._soon, self._late, self._left = GLib.timeout_add(_DOING, self._say), 0, 0
+        tab.doings.append(self)
+        tab.pointer()
+
+    def _say(self):
+        self._soon = 0
+        if self.tab.doings[-1] is self and not self.tab.telling():
+            self.tab.say(self.text)
+        return False
+
+    def leave(self):
+        """An application was started: it ends by itself once this window is left for it, or after a while."""
+        if self in self.tab.doings and not self._late:
+            self._late = GLib.timeout_add(_OPENING, self._given_up)
+            self._left = self.tab.window.connect("notify::is-active", lambda w, _p: w.is_active() or self.end())
+
+    def _given_up(self):
+        self._late = 0
+        self.end()
+        return False
+
+    def end(self):
+        if self not in self.tab.doings:
+            return
+        self.tab.doings.remove(self)
+        for timer in (self._soon, self._late):
+            if timer:
+                GLib.source_remove(timer)
+        if self._left:
+            self.tab.window.disconnect(self._left)
+        if self.tab.bar.get_reveal_child() and self.tab.message.get_text() == self.text:
+            self.tab.unsay()
+        self.tab.pointer()
+
+
 class Tab(Gtk.Box):
     """One folder being looked at, with its own history."""
 
@@ -299,6 +362,9 @@ class Tab(Gtk.Box):
         self.entries = {}
         self.view_prefs = None
         self.loading = False
+        self.doings = []            # what goes on, as Doing, the last asked for last
+        self._slow = 0              # until it is said that the folder is being read
+        self._reading = None        # what says so for one that is read again
         self.stale = False
         self._select = []
         self._timer = 0
@@ -361,14 +427,43 @@ class Tab(Gtk.Box):
         self.pack_start(self.trashbar, False, False, 0)
         self.pack_start(self.searchbar, False, False, 0)
         self.pack_start(self.bar, False, False, 0)
-        self.pack_start(self.view, True, True, 0)
-        self.connect("destroy", lambda *_: self.stop())
+        # over the empty view, while a slow folder or archive is read
+        self.wait = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER,
+                            valign=Gtk.Align.CENTER)
+        self.spinner = Gtk.Spinner(width_request=32, height_request=32)
+        self.wait.pack_start(self.spinner, False, False, 0)
+        self.wait.pack_start(Gtk.Label(label=_("Reading…")), False, False, 0)
+        self.wait.show_all()
+        self.wait.set_no_show_all(True)
+        self.wait.hide()
+        over = Gtk.Overlay()
+        over.add(self.view)
+        over.add_overlay(self.wait)
+        over.set_overlay_pass_through(self.wait, True)
+        self.pack_start(over, True, True, 0)
+        self.connect("destroy", self._destroyed)
+
+    def _destroyed(self, *_):
+        self.stop()
+        for d in list(self.doings):
+            d.end()
+
+    def pointer(self):
+        """The window's pointer says whether something goes on."""
+        gdk = self.window.get_window()
+        if gdk is not None:
+            gdk.set_cursor(Gdk.Cursor.new_from_name(gdk.get_display(), "progress") if self.doings else None)
 
     def say(self, text):
         self._full = False      # what is said now is no longer the notice of a search that stopped
         self.message.set_text(text)
         self.bar.set_reveal_child(True)
         self.window.said(self)
+
+    def telling(self):
+        """Whether the message bar says something else than what goes on, as what went wrong: it matters more, and
+        stays."""
+        return self.bar.get_reveal_child() and self.message.get_text() not in [d.text for d in self.doings]
 
     def unsay(self):
         self.bar.set_reveal_child(False)
@@ -389,6 +484,7 @@ class Tab(Gtk.Box):
         if self._timer:
             GLib.source_remove(self._timer)
             self._timer = 0
+        self._stop_waiting()
 
     # ---- moving
 
@@ -402,7 +498,8 @@ class Tab(Gtk.Box):
     def _go(self, uri, select=(), old=None):
         self.stop()
         self.bar.set_reveal_child(False)
-        self.uri = uri
+        same, self.uri = uri == self.uri, uri
+        self.loading = True
         self._later = []
         self.trashbar.set_reveal_child(in_trash(uri))     # below trash:/// too, as GVfs shows it
         self.recent = is_recent(uri)
@@ -421,7 +518,6 @@ class Tab(Gtk.Box):
         self._quiet = True
         self.view.reset()
         self._quiet = False
-        self.loading = True
         if arc.split_uri(uri) is not None:
             self.folder = ArchiveFolder(uri, self._batch, self._done, self._change, self._gone,
                                         ask=self.window.ask_password)
@@ -429,7 +525,30 @@ class Tab(Gtk.Box):
             self.folder = (Recent if self.recent else Folder)(uri, self._batch, self._done, self._change,
                                                               self._gone)
         self.folder.load()
+        if self.loading:
+            self._slow = GLib.timeout_add(_SLOW, self._still_reading, same)
         self.emit("moved")
+
+    def _still_reading(self, same):
+        """The folder takes its time: what was shown before goes, unless it is the same folder again."""
+        self._slow = 0
+        if same:
+            self._reading = Doing(self, _("Reading…"))
+        elif not self.entries:
+            self.spinner.start()
+            self.refresh()
+            self._fresh = True      # its first files show at once
+        return False
+
+    def _stop_waiting(self):
+        if self._slow:
+            GLib.source_remove(self._slow)
+            self._slow = 0
+        if self._reading:
+            self._reading.end()
+            self._reading = None
+        self.spinner.stop()
+        self.wait.hide()
 
     def go_back(self):
         if self.back:
@@ -541,7 +660,7 @@ class Tab(Gtk.Box):
         if self.query is not None:
             self.view.empty_text = _("Searching…") if not self.search_done else _("Nothing found")
         else:
-            self.view.empty_text = _("No files used lately") if self.recent else None
+            self.view.empty_text = "" if self.loading else _("No files used lately") if self.recent else None
         self.window.searched(self)
 
     def _found(self, entries):
@@ -552,7 +671,7 @@ class Tab(Gtk.Box):
             self._schedule()
 
     def _search_full(self):
-        if self.bar.get_reveal_child():
+        if self.telling():
             return      # what an operation said, say, stays: it matters more
         self.say(_("Showing the first %d found; refine the search to see the rest.") % _FOUND_MAX)
         self._full = True
@@ -649,6 +768,8 @@ class Tab(Gtk.Box):
 
     def _done(self, error):
         self.loading = False
+        self._stop_waiting()
+        self._showing()
         if arc.split_uri(self.uri or "") is not None:
             self.window.selection_changed(self)     # whether it can be changed is known now
         if error:
@@ -704,6 +825,7 @@ class Tab(Gtk.Box):
             self._quiet = False
         if not self.loading:
             self._select = []
+        self.wait.set_visible(self.spinner.get_property("active") and not self.view.entries and self.query is None)
         self.window.selection_changed(self)
         self._fresh = False
         if self.query is not None:
@@ -750,36 +872,50 @@ class Tab(Gtk.Box):
                                                    Gio.File.new_for_uri(entry.uri).get_path() is not None):
             self.navigate(arc.make_uri(entry.uri, ""))
             return
-        if arc.split_uri(entry.uri) is not None:
-            self.window.open_member(self, entry.uri)
-            return
         path = Gio.File.new_for_uri(entry.uri).get_path()
         how = apps.launchable(path) if path and apps.is_apps(self.uri) else None
         if how:
+            name = label(entry.title or entry.name)
+            doing = Doing(self, _("Opening “%s”…") % name)
             try:
-                entry = apps.menu_entry(path) if how == "program" else None
-                if how == "desktop" or entry:
+                made = apps.menu_entry(path) if how == "program" else None
+                if how == "desktop" or made:
                     # an installed AppImage as its start menu entry runs it, with what was added there
-                    Gio.DesktopAppInfo.new_from_filename(entry or path).launch(
-                        [], self.get_display().get_app_launch_context())
+                    Gio.DesktopAppInfo.new_from_filename(made or path).launch([], self.window.launch_context())
                 else:
                     Gio.Subprocess.new(apps.run_argv(path), Gio.SubprocessFlags.NONE)
                     # one copied in by hand joins the start menu now that it was asked to run, never just for
                     # being there; reading its icon takes a moment
                     threading.Thread(target=apps.adopt_appimage, args=(path,), daemon=True).start()
+                doing.leave()
             except (GLib.Error, TypeError) as e:
+                doing.end()
                 self.say(_("“%(name)s” could not be opened: %(error)s") %
-                         {"name": label(entry.title or entry.name), "error": getattr(e, "message", e)})
+                         {"name": name, "error": getattr(e, "message", e)})
+            return
+        self.open_file(entry)
+
+    def open_file(self, entry):
+        """Open entry with the application for its kind."""
+        if arc.split_uri(entry.uri) is not None:
+            self.window.open_member(self, entry.uri)
             return
         if Gio.File.new_for_uri(entry.uri).get_path() is not None and not in_trash(entry.uri):
             Gtk.RecentManager.get_default().add_item(entry.uri)
-        Gio.AppInfo.launch_default_for_uri_async(entry.uri, None, None, self._launched, entry)
+        name = label(entry.name)
+        self.launch(entry.uri, name, Doing(self, _("Opening “%s”…") % name))
 
-    def _launched(self, source, result, entry):
+    def launch(self, uri, name, doing):
+        doing.leave()
+        Gio.AppInfo.launch_default_for_uri_async(uri, self.window.launch_context(), None, self._launched, (name, doing))
+
+    def _launched(self, source, result, data):
+        name, doing = data
         try:
             Gio.AppInfo.launch_default_for_uri_finish(result)
         except GLib.Error as e:
-            self.say(_("“%(name)s” could not be opened: %(error)s") % {"name": label(entry.name), "error": e.message})
+            doing.end()
+            self.say(_("“%(name)s” could not be opened: %(error)s") % {"name": name, "error": e.message})
 
 
 class Opened:
@@ -788,6 +924,7 @@ class Opened:
     def __init__(self):
         self.files = {}     # cache path -> [archive URI, path inside, mtime when taken out, monitor, window]
         self.pending = []   # paths changed since, not yet put back or let go
+        self.putting = set()        # those being put back
         self._timers = {}
 
     @staticmethod
@@ -819,7 +956,7 @@ class Opened:
         return False
 
     def _tell(self, window):
-        app = window.get_application() if window is not None else None
+        app = window.jobs.app if window is not None else None       # its own is gone once it is closed
         for w in (app.get_windows() if app is not None else [window]):
             if isinstance(w, Window):
                 w.archive_changed()
@@ -846,9 +983,18 @@ class Opened:
         d.connect("response", lambda dialog, _r: dialog.destroy())
         d.present()
 
-    def put_back(self, path, then):
-        """Update the archive with the file at path, off the main loop; then(error or None)."""
+    def put_back(self, path, then, tab=None):
+        """Update the archive with the file at path, off the main loop; then(error or None). tab, if any, says so."""
         archive, inner = self.files[path][:2]
+        doing = Doing(tab, _("Updating “%s”…") % self.describe(path)[0]) if tab is not None else None
+        self.putting.add(path)
+
+        def ended(error):
+            self.putting.discard(path)
+            if doing:
+                doing.end()
+            then(error)
+            return False
 
         def work():
             try:
@@ -856,7 +1002,7 @@ class Opened:
                 error = None
             except Exception as e:      # noqa: BLE001 (whatever it was, it is said: the edits must not go silently)
                 error = str(e) or _("The archive could not be changed")
-            GLib.idle_add(lambda: then(error) and False)
+            GLib.idle_add(ended, error)
         threading.Thread(target=work, daemon=True).start()
 
     def settle(self, parent, then):
@@ -884,7 +1030,7 @@ class Opened:
             if response == Gtk.ResponseType.OK:
                 # put back, the next is asked about; failed, it is said, and the program goes on
                 self.put_back(path, lambda error: self.failed(parent, path, error) if error else
-                              (self.done(path), self.settle(parent, then)))
+                              (self.done(path), self.settle(parent, then)), getattr(parent, "tab", None))
             elif response == Gtk.ResponseType.REJECT:
                 self.done(path)
                 self.settle(parent, then)
@@ -928,7 +1074,8 @@ class Window(Gtk.ApplicationWindow):
         self.jobs = app.jobs
         self.show_hidden = False
         self.thumbs = Thumbs(self._thumb_ready)
-        self.preview = Preview(self, self.thumbs, self._previewed, self._preview_state)
+        self.preview = Preview(self, self.thumbs, self._previewed, self._preview_state,
+                               lambda entry: self.tab and self.tab.open_file(entry))
         self._preview_tab, self._preview_all = None, True
         self.get_style_context().add_class("files")
         self.set_default_size(980, 640)
@@ -958,6 +1105,7 @@ class Window(Gtk.ApplicationWindow):
             b = Gtk.Button(label=text, can_focus=False)
             b.set_action_name(action)
             line.pack_end(b, False, False, 0)
+        self.update_button = b
         self.updatebar = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.NONE)
         self.updatebar.add(line)
         main.pack_start(self.updatebar, False, False, 0)
@@ -1162,8 +1310,18 @@ class Window(Gtk.ApplicationWindow):
             ctx.remove_class("translucent")
 
     def _error(self, text):
-        if self.tab is not None:
-            self.tab.say(text)
+        """Say text; in another window, if this one was closed meanwhile."""
+        app = self.jobs.app
+        for w in [self] if not self._gone else app.get_windows() if app is not None else ():
+            if isinstance(w, Window) and w.tab is not None:
+                w.tab.say(text)
+                break
+
+    def launch_context(self):
+        """For an application to be started with, so that it is known that it is starting."""
+        ctx = self.get_display().get_app_launch_context()
+        ctx.set_timestamp(Gtk.get_current_event_time())
+        return ctx
 
     def _describe(self):
         """The sidebar's places, in the action places, when idle."""
@@ -1259,6 +1417,7 @@ class Window(Gtk.ApplicationWindow):
         self.a_open_other = simple("open-with-other", files(self._open_with_other))
         self.a_wallpaper = simple("wallpaper", files(self._wallpaper))
         self.a_terminal = simple("open-terminal", files(self._open_terminal))
+        self.a_claude = simple("open-claude", files(lambda: self._open_terminal(claude())))
         self.a_properties = simple("properties", files(self._properties))
         self.a_trash = simple("trash", files(self._trash))
         self.a_delete = simple("delete", files(self._delete))
@@ -1436,7 +1595,8 @@ class Window(Gtk.ApplicationWindow):
                       (self.a_open, some), (self.a_open_with, some and not inside),
                       (self.a_open_other, some and not inside),
                       (self.a_wallpaper, len(chosen) == 1 and not inside and self._image(chosen[0])),
-                      (self.a_terminal, self._terminal_folder(tab) is not None)):
+                      (self.a_terminal, self._terminal_folder(tab) is not None),
+                      (self.a_claude, self._terminal_folder(tab) is not None)):
             a.set_enabled(on)
         self.a_extract_to.set_enabled(self.a_extract.get_enabled())
         if arc.split_uri(tab.uri) is not None:
@@ -1451,7 +1611,8 @@ class Window(Gtk.ApplicationWindow):
                       (self.a_paste, w), (self.a_new_folder, w), (self.a_new_file, False), (self.a_empty, False),
                       (self.a_link, False), (self.a_compress, False), (self.a_extract, some),
                       (self.a_extract_to, some), (self.a_open, some), (self.a_open_with, some),
-                      (self.a_open_other, some), (self.a_wallpaper, False), (self.a_terminal, False)):
+                      (self.a_open_other, some), (self.a_wallpaper, False), (self.a_terminal, False),
+                      (self.a_claude, False)):
             a.set_enabled(on)
 
     def _jobs_changed(self):
@@ -1693,6 +1854,8 @@ class Window(Gtk.ApplicationWindow):
 
     def _installed(self, uris):
         """Show what was installed, in the Applications folder."""
+        if self._gone:
+            return
         self.open(Gio.File.new_for_path(apps.folder()).get_uri())
         self.tab.navigate(self.tab.uri, uris)
         self.present()
@@ -1873,32 +2036,23 @@ class Window(Gtk.ApplicationWindow):
         """Open what is at uri in an archive with its application, as a copy taken out; watched, when the archive
         can be changed, for changes to put back."""
         archive, inner = arc.split_uri(uri)
-        got = []
+        name = label(os.path.basename(inner))
+        doing = Doing(tab, _("Opening “%s”…") % name)
 
-        def work():
-            try:
-                got.append(arc.open_copy(archive, inner))
-            except arc.NeedPassword as e:
-                got.append(e)
-            except (arc.Unreadable, ValueError, OSError) as e:
-                got.append(str(e))
-            GLib.idle_add(opened)
-
-        def opened():
-            result = got[0]
-            if isinstance(result, arc.NeedPassword):
-                self.ask_password(archive, isinstance(result, arc.WrongPassword), lambda: self.open_member(tab, uri))
-            elif not os.path.isabs(result):
-                tab.say(_("“%(name)s” could not be opened: %(error)s") % {"name": label(os.path.basename(inner)),
-                                                                          "error": result})
-            else:
+        def opened(path, error):
+            if self._gone:
+                return
+            if error is None:
                 if arc.writable_known(archive):
-                    OPENED.watch(result, archive, inner, self)
-                f = Gio.File.new_for_path(result)
-                entry = type("Opened", (), {"name": os.path.basename(inner)})
-                Gio.AppInfo.launch_default_for_uri_async(f.get_uri(), None, None, tab._launched, entry)
-            return False
-        threading.Thread(target=work, daemon=True).start()
+                    OPENED.watch(path, archive, inner, self)
+                tab.launch(Gio.File.new_for_path(path).get_uri(), name, doing)
+                return
+            doing.end()
+            if isinstance(error, arc.NeedPassword):
+                self.ask_password(archive, isinstance(error, arc.WrongPassword), lambda: self.open_member(tab, uri))
+            else:
+                tab.say(_("“%(name)s” could not be opened: %(error)s") % {"name": name, "error": error})
+        apart(lambda: arc.open_copy(archive, inner), opened)
 
     def archive_changed(self):
         """Show, or hide, the offer to put back a file opened from an archive and changed."""
@@ -1916,17 +2070,21 @@ class Window(Gtk.ApplicationWindow):
         if not OPENED.pending:
             return
         path = OPENED.pending[0]
+        if path in OPENED.putting:
+            return
+        spin = Spin(self.update_button)
 
         def then(error):
+            spin.stop()
             if not error:
                 OPENED.done(path, self)
-            elif self.tab is not None:      # still offered: it may be put back once the archive is there again
-                self.tab.say(_("“%(file)s” was not put back: %(error)s") %
-                             {"file": OPENED.describe(path)[1], "error": error})
-        OPENED.put_back(path, then)
+            else:       # still offered: it may be put back once the archive is there again
+                self._error(_("“%(file)s” was not put back: %(error)s") %
+                            {"file": OPENED.describe(path)[1], "error": error})
+        OPENED.put_back(path, then, self.tab)
 
     def _ignore_change(self):
-        if OPENED.pending:
+        if OPENED.pending and OPENED.pending[0] not in OPENED.putting:
             OPENED.done(OPENED.pending[0], self)
 
     def _closing(self, *args):
@@ -1937,24 +2095,29 @@ class Window(Gtk.ApplicationWindow):
         OPENED.settle(self, self.destroy)
         return True
 
-    def _launch(self, app, uris):
-        ctx = self.get_display().get_app_launch_context()
+    def _launch(self, app, uris, doing=None):
+        name = app.get_display_name() or app.get_name() or "?"
+        if doing is None:
+            what = label(arc.name_of(uris[0]) or "?") if len(uris) == 1 else name
+            doing = Doing(self.tab, _("Opening “%s”…") % what)
         if any(arc.split_uri(u) is not None for u in uris):
             # what is in an archive is taken out first, off the main loop
-            def work():
-                try:
-                    got = arc.real_files(uris)
-                except (arc.TooBig, arc.NeedPassword, arc.Unreadable, ValueError, OSError):
-                    got = None
-                GLib.idle_add(lambda: self._launch(app, got) if got is not None else self._launch_failed(
-                    app.get_display_name() or app.get_name() or "?",
-                    _("it is too big, or can't be read: extract it first")) and False)
-            threading.Thread(target=work, daemon=True).start()
+            def taken_out(got, error):
+                if self._gone:
+                    return
+                if error is None:
+                    self._launch(app, got, doing)
+                    return
+                doing.end()
+                self._launch_failed(name, _("it is too big, or can't be read: extract it first"))
+            apart(lambda: arc.real_files(uris), taken_out)
             return
         try:
-            app.launch_uris(uris, ctx)
+            app.launch_uris(uris, self.launch_context())
+            doing.leave()
         except GLib.Error as e:
-            self._launch_failed(app.get_display_name() or app.get_name() or "?", e.message)
+            doing.end()
+            self._launch_failed(name, e.message)
 
     def _open_with(self, app_id):
         uris = self._selected()
@@ -2005,8 +2168,9 @@ class Window(Gtk.ApplicationWindow):
         uri = chosen[0].uri if len(chosen) == 1 and chosen[0].is_dir else tab.uri
         return Gio.File.new_for_uri(uri).get_path() if uri else None
 
-    def _spawn(self, argv, cwd=None):
-        """Run argv on its own, in cwd; whether it started. Its end is waited for, so it leaves no zombie."""
+    def _spawn(self, argv, cwd=None, ended=None):
+        """Run argv on its own, in cwd; whether it started. Its end is waited for, so it leaves no zombie; then
+        ended(whether it went well)."""
         try:
             p = subprocess.Popen([os.fsencode(a) for a in argv], cwd=os.fsencode(cwd) if cwd else None,
                                  stdin=subprocess.DEVNULL, start_new_session=True)
@@ -2014,15 +2178,20 @@ class Window(Gtk.ApplicationWindow):
             self._error(_("“%(name)s” could not be run: %(error)s") % {"name": os.path.basename(argv[0]),
                                                                         "error": e.strerror or str(e)})
             return False
-        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, p.pid, lambda *_a: setattr(p, "returncode", 0))
+
+        def over(_pid, status):
+            p.returncode = 0
+            if ended:
+                ended(status == 0)
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, p.pid, over)
         return True
 
-    def _open_terminal(self):
+    def _open_terminal(self, argv=None):
         tab = self.tab
         folder = self._terminal_folder(tab) if tab is not None else None
         if folder is None:
             return
-        argv = terminal()
+        argv = argv or terminal()
         if argv is None:
             self._error(_("There is no terminal to open."))
             return
@@ -2037,8 +2206,15 @@ class Window(Gtk.ApplicationWindow):
         if exe is None:
             self._error(_("lumen-wallpaper is not installed."))
             return
+        doing = Doing(tab, _("Changing the wallpaper…"))
+
+        def ended(well):
+            doing.end()
+            if not well:
+                self._error(_("The wallpaper could not be changed."))
         # an absolute path: it never reads as an option
-        self._spawn([exe, os.path.abspath(Gio.File.new_for_uri(chosen[0].uri).get_path())])
+        if not self._spawn([exe, os.path.abspath(Gio.File.new_for_uri(chosen[0].uri).get_path())], ended=ended):
+            doing.end()
 
     def _properties(self):
         tab = self.tab
@@ -2072,24 +2248,25 @@ class Window(Gtk.ApplicationWindow):
         elif not in_trash(tab.uri) and not any(in_trash(u) for u in uris):
             self._trash_uris(tab, uris)
 
-    def _uninstall_first(self, tab, uris):
-        """In the Applications folder, deleting an application uninstalls it, once agreed; what is left to delete
-        as files is returned."""
+    def _uninstall_first(self, tab, uris, delete):
+        """In the Applications folder, deleting an application uninstalls it, once agreed; delete(uris) is for what is
+        to be deleted as files: also, later, for those found to be of no package."""
         if not apps.is_apps(tab.uri):
-            return uris
+            delete(uris)
+            return
         rest = []
         for u in uris:
             path = Gio.File.new_for_uri(u).get_path()
-            package = apps.package_of(path) if path and apps.launchable(path) == "desktop" else None
-            if package:
-                Install_ = Uninstall(self, apps.shown(path, False)[0] or os.path.basename(path), package,
-                                     lambda p=path: self._uninstalled(tab, p))
-                Install_.present()
+            if path and os.path.islink(path) and apps.launchable(path) == "desktop":
+                Uninstall(self, apps.shown(path, False)[0] or os.path.basename(path),
+                          lambda p=path: apps.package_of(p), lambda p=path: self._uninstalled(tab, p),
+                          lambda u=u: self._gone or delete([u])).present()
                 continue
             if path and path.lower().endswith(".appimage"):
                 apps.forget_appimage(path)
             rest.append(u)
-        return rest
+        if rest:
+            delete(rest)
 
     def _uninstalled(self, tab, path):
         try:
@@ -2099,13 +2276,13 @@ class Window(Gtk.ApplicationWindow):
         tab.refresh()
 
     def _trash_uris(self, tab, uris):
-        uris = self._uninstall_first(tab, uris)
-        if not uris:
-            return
         confirm = (_("“%s” cannot go to the Trash there: it will be deleted for good."),
                    _("%d items cannot go to the Trash there: they will be deleted for good."), _("_Delete"))
-        self._run(_("Moving to the Trash"), lambda ops, job: ops.trash(uris, job.cancellable), tab, confirm=confirm,
-                  gone=uris, crumble=True)
+
+        def trash(uris):
+            self._run(_("Moving to the Trash"), lambda ops, job: ops.trash(uris, job.cancellable), tab, confirm=confirm,
+                      gone=uris, crumble=True)
+        self._uninstall_first(tab, uris, trash)
 
     def _delete(self):
         tab, uris = self.tab, self._selected()
@@ -2117,10 +2294,8 @@ class Window(Gtk.ApplicationWindow):
         if self._trash_top(tab, tab.view.selection()):
             self._delete_from_trash(tab, uris)
         elif not in_trash(tab.uri) and not any(in_trash(u) for u in uris):
-            uris = self._uninstall_first(tab, uris)
-            if uris:
-                self._run(_("Deleting"), lambda ops, job: ops.delete(uris, job.cancellable), tab, gone=uris,
-                          crumble=True)
+            self._uninstall_first(tab, uris, lambda uris: self._run(
+                _("Deleting"), lambda ops, job: ops.delete(uris, job.cancellable), tab, gone=uris, crumble=True))
 
     @staticmethod
     def _delete_trashed(ops, job, uris):
@@ -2247,6 +2422,8 @@ class Window(Gtk.ApplicationWindow):
             if self.a_wallpaper.get_enabled():
                 more.append(_("Set as Wallpaper"), "win.wallpaper")
             more.append(_("Open Terminal Here"), "win.open-terminal")
+            if claude():
+                more.append(_("Open in Claude Code"), "win.open-claude")
             menu.append_section(None, more)
         props = Gio.Menu()
         props.append(_("Properties"), "win.properties")
@@ -2330,10 +2507,12 @@ class Window(Gtk.ApplicationWindow):
         # the end of the path, where one is, stays in sight
         self.path_scroll.get_hadjustment().connect("changed", lambda adj: adj.set_value(adj.get_upper()))
         self.path_scroll.get_child().set_shadow_type(Gtk.ShadowType.NONE)
+        self.path_scroll.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.path_scroll.connect("button-press-event", self._path_pressed)
         self.location = Gtk.Entry(hexpand=True, no_show_all=True)
         self.location.connect("activate", self._location_entered)
         self.location.connect("key-press-event", self._location_key)
-        self.location.connect("focus-out-event", lambda *_: self._end_location())
+        self.connect("set-focus", self._focus_moved)
         self.location.set_placeholder_text(_("Folder or file"))
         bar.pack_start(self.path_scroll, True, True, 6)
         bar.pack_start(self.location, True, True, 6)
@@ -2393,24 +2572,34 @@ class Window(Gtk.ApplicationWindow):
             b.set_label(display_name(x) if not x.equal(home) else C_("folder", "Home"))
             b.get_child().set_property("ellipsize", Pango.EllipsizeMode.MIDDLE) \
                 if isinstance(b.get_child(), Gtk.Label) else None
-            if x.equal(f):
+            here = x.equal(f) and not inside
+            if here:
                 b.get_style_context().add_class("here")
-            uri = x.get_uri()
-            b.connect("clicked", lambda _b, uri=uri: self.open(uri))
+            self._step(b, x.get_uri(), here)
             b.connect("draw", self._crumb, i)
             self.segments.pack_start(b, False, False, 0)
         if inside:
-            if self.segments.get_children():
-                self.segments.get_children()[-1].get_style_context().remove_class("here")
             for j, (name, uri) in enumerate(inside):
                 b = Gtk.Button(label=label(name), can_focus=False)
                 b.get_child().set_property("ellipsize", Pango.EllipsizeMode.MIDDLE)
-                if j == len(inside) - 1:
+                here = j == len(inside) - 1
+                if here:
                     b.get_style_context().add_class("here")
-                b.connect("clicked", lambda _b, uri=uri: self.open(uri))
+                self._step(b, uri, here)
                 b.connect("draw", self._crumb, len(chain) + j)
                 self.segments.pack_start(b, False, False, 0)
         self.segments.show_all()
+
+    def _step(self, button, uri, here):
+        """A step of the path goes to its folder; the last, which is the one shown, is to be edited."""
+        button.connect("clicked", lambda _b: self._edit_location() if here else self.open(uri))
+
+    def _path_pressed(self, _w, event):
+        """A click beside the steps, which take their own."""
+        if event.button != 1 or event.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        self._edit_location()
+        return True
 
     def _crumb(self, button, cr, level):
         """The background of the path's step at level: a chevron, 5 % darker at each level."""
@@ -2451,6 +2640,12 @@ class Window(Gtk.ApplicationWindow):
             self.location.hide()
             self.path_scroll.show()
         return False
+
+    def _focus_moved(self, _w, _to):
+        """The path is no longer edited once something else in the window has the focus. Not so while another window
+        has it, or the entry's own menu: what is copied there is to be pasted here."""
+        if self.location.get_visible():
+            GLib.idle_add(lambda: self._end_location() if not self.location.is_focus() else False)
 
     def _location_key(self, entry, event):
         if event.keyval == Gdk.KEY_Escape:
