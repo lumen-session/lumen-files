@@ -802,6 +802,21 @@ msgstr "Solo su dueño puede cambiarlos."
 msgid "Open Terminal Here"
 msgstr "Abrir terminal aquí"
 
+msgid "Open in Claude Code"
+msgstr "Abrir en Claude Code"
+
+msgid "Finishing what is being written: do not unplug it yet"
+msgstr "Terminando de escribir: no la desconectes todavía"
+
+msgid "Eject “%s”"
+msgstr "Expulsar «%s»"
+
+msgid "“%s” was ejected. Its drive still has others in use: eject them before unplugging it."
+msgstr "Se expulsó «%s». Su unidad tiene otras en uso: expúlsalas antes de desconectarla."
+
+msgid "“%s” can be unplugged now."
+msgstr "Ya puedes desconectar «%s»."
+
 #: desktop/lumen_files_window.py.in
 msgid "Open With"
 msgstr "Abrir con"
@@ -1337,3 +1352,39 @@ msgstr "Demasiado grande para leerlo aquí, así que no se puede construir desde
 #, python-format
 msgid "“%s” could not be read whole, so nothing is built."
 msgstr "No se pudo leer «%s» entero, así que no se construye nada."
+
+#: src/lumen_files_window.py.in
+#, python-format
+msgid "Opening “%s”…"
+msgstr "Abriendo «%s»…"
+
+#: src/lumen_files_window.py.in
+msgid "Reading…"
+msgstr "Leyendo…"
+
+#: src/lumen_files_window.py.in
+#, python-format
+msgid "Updating “%s”…"
+msgstr "Actualizando «%s»…"
+
+#: src/lumen_files_window.py.in
+msgid "Changing the wallpaper…"
+msgstr "Cambiando el fondo de pantalla…"
+
+#: src/lumen_files_window.py.in
+msgid "The wallpaper could not be changed."
+msgstr "No se pudo cambiar el fondo de pantalla."
+
+#: src/lumen_files_side.py.in
+#, python-format
+msgid "Mounting “%s”…"
+msgstr "Montando «%s»…"
+
+#: src/lumen_files_side.py.in
+#, python-format
+msgid "Unmounting “%s”…"
+msgstr "Desmontando «%s»…"
+
+#: src/lumen_files_install.py.in
+msgid "Looking at what it removes…"
+msgstr "Mirando qué quita…"
